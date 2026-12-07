@@ -25,6 +25,11 @@ class ActuacionGeneradaDTO(BaseModel):
     texto_final: str
     estado: str
     confianza_ia: float
+    id_conector: int | None = None
+    id_local: int | None = None
+    nombre_interviniente: str | None = None
+    fecha_ocurrencia: date | None = None
+    interviniente_rues: dict | None = None
     trace: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
 
 
@@ -33,3 +38,27 @@ class AnalyzeAutoV2Response(BaseModel):
     actuaciones_generadas: list[ActuacionGeneradaDTO] = Field(default_factory=list)
     sin_clasificar: list[dict[str, str | int | float | None]] = Field(default_factory=list)
     errores: list[str] = Field(default_factory=list)
+
+
+class AnalyzeProcesoV2Request(BaseModel):
+    proceso_id: int
+    radicado: str | None = None
+    modo: Literal["preview", "commit"] = "preview"
+    ocr_fallback: bool = True
+    usar_llm: bool = True
+
+
+class DocumentoInventarioDTO(BaseModel):
+    nombre: str
+    ruta_relativa: str
+    paginas: int
+
+
+class AnalyzeProcesoV2Response(BaseModel):
+    estado: Literal["ok", "partial", "error"]
+    proceso_id: int
+    documentos: list[DocumentoInventarioDTO] = Field(default_factory=list)
+    actuaciones_generadas: list[ActuacionGeneradaDTO] = Field(default_factory=list)
+    sin_clasificar: list[dict[str, str | int | float | None]] = Field(default_factory=list)
+    errores: list[str] = Field(default_factory=list)
+    trace: dict[str, str | int | float | bool | None] = Field(default_factory=dict)

@@ -73,6 +73,20 @@ class Settings(BaseSettings):
 
     ia_console_pretty: bool = Field(default=True)
 
+    # Clientes HTTP hacia core (markdown) y judicial (corpus RECU)
+    core_base_url: str = Field(default="http://localhost:8000", alias="CORE_BASE_URL")
+    judicial_base_url: str = Field(
+        default="http://localhost:8001",
+        alias="JUDICIAL_BASE_URL",
+    )
+    # Patrimonio RUES (recu-api)
+    recu_api_base_url: str = Field(default="", alias="RECU_API_URL")
+    recu_api_bearer_token: str = Field(default="", alias="RECU_API_BEARER_TOKEN")
+    jwt_secret_key: str = Field(default="", alias="JWT_SECRET_KEY")
+    jwt_algorithm: str = Field(default="HS256", alias="JWT_ALGORITHM")
+    jwt_issuer: str = Field(default="recu-gateway", alias="JWT_ISSUER")
+    http_timeout: int = Field(default=120)
+
     # Pool SQLAlchemy (mismo orden de magnitud que recu-judicial app/db/session.py)
     db_pool_size: int = Field(default=10)
     db_max_overflow: int = Field(default=20)

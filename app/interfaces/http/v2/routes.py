@@ -1,18 +1,30 @@
 import logging
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Header
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.application.use_cases.analyze_proceso_use_case import AnalyzeProcesoUseCase
 from app.interfaces.http.v2.dependencies import build_analyze_auto_use_case
-from app.interfaces.http.v2.schemas import AnalyzeAutoV2Request, AnalyzeAutoV2Response
+from app.interfaces.http.v2.schemas import (
+    AnalyzeAutoV2Request,
+    AnalyzeAutoV2Response,
+    AnalyzeProcesoV2Request,
+    AnalyzeProcesoV2Response,
+)
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v2", tags=["analyze_v2"])
 
 
-@router.post("/analyze-auto", response_model=AnalyzeAutoV2Response)
+@router.post(
+    "/analyze-auto",
+    response_model=AnalyzeAutoV2Response,
+    deprecated=True,
+    summary="LEGACY: preferir /v2/analyze-proceso",
+)
 async def analyze_auto(payload: AnalyzeAutoV2Request) -> AnalyzeAutoV2Response:
+    """Deprecated: el camino activo es /v2/analyze-proceso (sandbox por radicado)."""
     use_case = build_analyze_auto_use_case()
     try:
         return await use_case.execute(payload)
@@ -28,3 +40,13 @@ async def analyze_auto(payload: AnalyzeAutoV2Request) -> AnalyzeAutoV2Response:
             estado="error",
             errores=[f"Error de base de datos (SVP/catalogo/antecedentes): {detail}"],
         )
+
+
+@router.post("/analyze-proceso", response_model=AnalyzeProcesoV2Response)
+async def analyze_proceso(
+    payload: AnalyzeProcesoV2Request,
+    authorization: str | None = Header(default=None),
+) -> AnalyzeProcesoV2Response:
+    """Corrida por proceso: corpus RECU + markdown en core. Clasificación completa en progreso."""
+    use_case = AnalyzeProcesoUseCase()
+    return await use_case.execute(payload, authorization=authorization)

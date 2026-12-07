@@ -8,3 +8,6 @@ htmlcov/
 .env
 *.pyc
 pytest-cache-files-*/
+
+# Dumps locales de radicado / sandbox
+/[0-9]*.json

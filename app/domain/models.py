@@ -43,6 +43,9 @@ class RuleMatch:
     id_buscar_antecedente_tipo_documento: int | None = None
     id_buscar_antecedente_complemento_directo: int | None = None
     buscar_antecedente_por_complemento_texto: str | None = None
+    id_disparador_tipo_documento: int | None = None
+    id_disparador_verbo: int | None = None
+    id_disparador_complemento_directo: int | None = None
 
 
 @dataclass(frozen=True)

@@ -43,7 +43,10 @@ class PostgresRuleRepository(RuleRepository):
               rg.id_buscar_antecedente_verbo AS id_buscar_antecedente_verbo,
               rg.id_buscar_antecedente_tipo_documento AS id_buscar_antecedente_tipo_documento,
               rg.id_buscar_antecedente_complemento_directo AS id_buscar_antecedente_complemento_directo,
-              rg.buscar_antecedente_por_complemento_texto AS buscar_antecedente_por_complemento_texto
+              rg.buscar_antecedente_por_complemento_texto AS buscar_antecedente_por_complemento_texto,
+              rg.id_disparador_tipo_documento AS id_disparador_tipo_documento,
+              rg.id_disparador_verbo AS id_disparador_verbo,
+              rg.id_disparador_complemento_directo AS id_disparador_complemento_directo
             FROM {self._schema}.reglas_gramaticales_encadenamiento rg
             LEFT JOIN {self._schema}.patrones_concatenacion pc
               ON pc.id = rg.id_patron_concatenacion
@@ -56,11 +59,20 @@ class PostgresRuleRepository(RuleRepository):
                    OR rg.id_disparador_verbo = :verbo_id)
               AND (
                  (:complemento_directo_id IS NULL AND rg.id_disparador_complemento_directo IS NULL)
-                 OR rg.id_disparador_complemento_directo IS NULL
-                 OR rg.id_disparador_complemento_directo = :complemento_directo_id
+                 OR (
+                   :complemento_directo_id IS NOT NULL
+                   AND (
+                     rg.id_disparador_complemento_directo IS NULL
+                     OR rg.id_disparador_complemento_directo = :complemento_directo_id
+                   )
+                 )
               )
-            ORDER BY rg.prioridad ASC, rg.id ASC
-            LIMIT 25
+              AND (
+                rg.id_disparador_tipo_documento IS NOT NULL
+                OR rg.id_disparador_verbo IS NOT NULL
+                OR rg.id_disparador_complemento_directo IS NOT NULL
+              )
+            ORDER BY rg.id ASC
             """)
         with self._engine.connect() as conn:
             try:
@@ -96,6 +108,13 @@ class PostgresRuleRepository(RuleRepository):
                                     "id_buscar_antecedente_complemento_directo"
                                 ),
                                 buscar_antecedente_por_complemento_texto=pct_s,
+                                id_disparador_tipo_documento=row.get(
+                                    "id_disparador_tipo_documento"
+                                ),
+                                id_disparador_verbo=row.get("id_disparador_verbo"),
+                                id_disparador_complemento_directo=row.get(
+                                    "id_disparador_complemento_directo"
+                                ),
                             )
                         )
                     except Exception:
