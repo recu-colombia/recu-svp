@@ -73,7 +73,9 @@ class Settings(BaseSettings):
 
     ia_console_pretty: bool = Field(default=True)
 
-    # Clientes HTTP hacia core (markdown) y judicial (corpus RECU)
+    # Legacy / lookups opcionales. analyze-proceso ya no usa core ni corpus vía HTTP:
+    # judicial envía markdown (+ partes). JUDICIAL_BASE_URL solo para fallback de
+    # interviniente-por-documento / juzgado si no se resolvió en partes.
     core_base_url: str = Field(default="http://localhost:8000", alias="CORE_BASE_URL")
     judicial_base_url: str = Field(
         default="http://localhost:8001",

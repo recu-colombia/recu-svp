@@ -73,12 +73,19 @@ class _DictCursor:
 class CatalogEngineAdapter:
     """Suficiente para verbos/CD/CI del clasificador con frases_previas en memoria."""
 
-    def __init__(self, engine: Engine, *, authorization: str | None = None) -> None:
+    def __init__(
+        self,
+        engine: Engine,
+        *,
+        authorization: str | None = None,
+        partes_proceso: dict[str, Any] | None = None,
+    ) -> None:
         self._engine = engine
         self._schema = get_settings().db_schema
         self.cursor = _DictCursor(engine, self._schema)
         self.proceso_id = None
         self.authorization = authorization
+        self._partes_proceso = partes_proceso if isinstance(partes_proceso, dict) else None
         self._conectores: dict[int, str] = {}
         self._nombres: dict[tuple[str, int], str] = {}
         self._cache_ci_abierto: dict[int, dict[str, Any]] = {}
@@ -259,6 +266,8 @@ class CatalogEngineAdapter:
         return [{"texto": "", "antecedente_id": None}]
 
     def partes_del_proceso(self, proceso_id: int | None) -> dict[str, Any] | None:
+        if self._partes_proceso is not None:
+            return self._partes_proceso
         if proceso_id is None:
             return None
         from app.infrastructure.http.judicial_catalog_client import (
@@ -267,6 +276,38 @@ class CatalogEngineAdapter:
 
         return _partes_http(int(proceso_id), authorization=self.authorization)
 
+    @staticmethod
+    def _match_interviniente_en_partes(
+        *,
+        nombre: str | None,
+        partes_proceso: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        if not partes_proceso or not (nombre or "").strip():
+            return None
+        obj = re.sub(r"\s+", " ", (nombre or "").strip().lower())
+        if len(obj) < 5:
+            return None
+        candidatos: list[dict[str, Any]] = []
+        for key in ("acreedor", "deudor"):
+            fila = partes_proceso.get(key)
+            if isinstance(fila, dict) and fila.get("id") is not None:
+                candidatos.append(fila)
+        for key in ("acreedores", "deudores"):
+            for fila in partes_proceso.get(key) or []:
+                if isinstance(fila, dict) and fila.get("id") is not None:
+                    candidatos.append(fila)
+        for c in candidatos:
+            pn = re.sub(r"\s+", " ", str(c.get("nombre") or "").strip().lower())
+            if not pn:
+                continue
+            if obj == pn or (len(obj) >= 6 and (obj in pn or pn in obj)):
+                return {
+                    "id": int(c["id"]),
+                    "nombre": c.get("nombre"),
+                    "fuente": "partes_proceso",
+                }
+        return None
+
     def buscar_interviniente_catalogo(
         self,
         *,
@@ -274,8 +315,14 @@ class CatalogEngineAdapter:
         nombre: str | None = None,
         partes_proceso: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
-        """Delega a judicial; el match de partes queda en judicial + fallback de identificar_sujeto."""
-        _ = partes_proceso
+        """Prefiere partes ya enviadas; solo llama a judicial si hace falta (p. ej. por documento)."""
+        partes = partes_proceso if isinstance(partes_proceso, dict) else self._partes_proceso
+        local = self._match_interviniente_en_partes(nombre=nombre, partes_proceso=partes)
+        if local:
+            return local
+        # Sin documento no hay lookup remoto útil más allá de partes.
+        if not (numero_documento or "").strip():
+            return None
         from app.infrastructure.http.judicial_catalog_client import (
             buscar_interviniente as _buscar_http,
         )
@@ -289,11 +336,71 @@ class CatalogEngineAdapter:
         )
 
     def buscar_juzgado_catalogo(self, nombre: str) -> dict[str, Any] | None:
+        local = self._buscar_juzgado_local(nombre)
+        if local:
+            return local
         from app.infrastructure.http.judicial_catalog_client import (
             buscar_juzgado as _buscar_http,
         )
 
         return _buscar_http(nombre, authorization=self.authorization)
+
+    def _buscar_juzgado_local(self, nombre: str) -> dict[str, Any] | None:
+        """Consulta catalogo_juzgado en la misma DB (evita callback HTTP a judicial)."""
+        nom = (nombre or "").strip()
+        if not nom:
+            return None
+        schema = (get_settings().judicial_db_schema or "public").strip() or "public"
+        tabla = f"{schema}.catalogo_juzgado"
+        plano = re.sub(r"\s+", " ", nom.lower())
+        m = re.search(r"juzgado\s+(\d{1,3})\b", plano) or re.search(
+            r"\bcivil\s+(\d{1,3})\b", plano
+        )
+        num = int(m.group(1)) if m else None
+        try:
+            with self._engine.connect() as conn:
+                rows: list[dict[str, Any]] = []
+                if num is not None:
+                    result = conn.execute(
+                        text(
+                            f"SELECT id, nombre, correo, codigo_despacho_12, numero_juzgado "
+                            f"FROM {tabla} WHERE activo IS TRUE AND numero_juzgado = :num "
+                            f"ORDER BY id LIMIT 20"
+                        ),
+                        {"num": num},
+                    )
+                    rows = [dict(r) for r in result.mappings()]
+                if not rows:
+                    result = conn.execute(
+                        text(
+                            f"SELECT id, nombre, correo, codigo_despacho_12, numero_juzgado "
+                            f"FROM {tabla} WHERE activo IS TRUE AND nombre ILIKE :like "
+                            f"ORDER BY id LIMIT 12"
+                        ),
+                        {"like": f"%{nom[:60]}%"},
+                    )
+                    rows = [dict(r) for r in result.mappings()]
+        except Exception as exc:
+            logger.debug("juzgado local no disponible: %s", exc)
+            return None
+        if not rows:
+            return None
+        mejor = rows[0]
+        for row in rows:
+            pn = re.sub(r"\s+", " ", str(row.get("nombre") or "").lower())
+            if plano == pn:
+                mejor = row
+                break
+            if num is not None and row.get("numero_juzgado") == num:
+                mejor = row
+        return {
+            "id": int(mejor["id"]),
+            "nombre": mejor.get("nombre"),
+            "correo": mejor.get("correo"),
+            "codigo": mejor.get("codigo_despacho_12"),
+            "numero_juzgado": mejor.get("numero_juzgado"),
+            "fuente": "catalogo_juzgado_local",
+        }
 
     @staticmethod
     def _nombre_interviniente(row: dict[str, Any]) -> str:

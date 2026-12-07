@@ -47,6 +47,6 @@ async def analyze_proceso(
     payload: AnalyzeProcesoV2Request,
     authorization: str | None = Header(default=None),
 ) -> AnalyzeProcesoV2Response:
-    """Corrida por proceso: corpus RECU + markdown en core. Clasificación completa en progreso."""
+    """Clasifica un expediente: exige markdown (y opcionalmente partes) ya armados por judicial."""
     use_case = AnalyzeProcesoUseCase()
     return await use_case.execute(payload, authorization=authorization)

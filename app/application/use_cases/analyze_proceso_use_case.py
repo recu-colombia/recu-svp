@@ -1,4 +1,4 @@
-"""Clasificación SVP por proceso: corpus RECU → markdown en core → frases."""
+"""Clasificación SVP por proceso: recibe markdown ya armado y genera frases."""
 
 from __future__ import annotations
 
@@ -11,8 +11,6 @@ from app.clasificador.pipeline_frases import generar_frases_documentos
 from app.clasificador.svp_comun import clear_catalog_engine, set_catalog_engine
 from app.infrastructure.db.repositories import PostgresCatalogRepository, PostgresRuleRepository
 from app.infrastructure.db.session import create_db_engine
-from app.infrastructure.http.core_markdown_client import armar_markdown_expediente
-from app.infrastructure.http.judicial_corpus_client import listar_archivos_recu
 from app.interfaces.http.v2.schemas import (
     AnalyzeProcesoV2Request,
     AnalyzeProcesoV2Response,
@@ -30,63 +28,14 @@ class AnalyzeProcesoUseCase:
         authorization: str | None = None,
     ) -> AnalyzeProcesoV2Response:
         logger.info("AnalyzeProceso iniciado. proceso_id=%s", request.proceso_id)
-        try:
-            archivos = await listar_archivos_recu(
-                proceso_id=request.proceso_id,
-                authorization=authorization,
-            )
-        except Exception as exc:
-            logger.exception("No se pudo listar corpus RECU proceso_id=%s", request.proceso_id)
+        markdown = (request.markdown or "").strip()
+        if not markdown:
             return AnalyzeProcesoV2Response(
                 estado="error",
                 proceso_id=request.proceso_id,
-                errores=[f"Error listando corpus RECU: {exc}"],
+                errores=["markdown vacío: judicial debe enviar el expediente ya armado."],
             )
 
-        if not archivos:
-            return AnalyzeProcesoV2Response(
-                estado="partial",
-                proceso_id=request.proceso_id,
-                errores=["No hay archivos RECU para este proceso."],
-                sin_clasificar=[{"motivo": "corpus_recu_vacio", "proceso_id": request.proceso_id}],
-            )
-
-        payload_archivos = [
-            {
-                "drive_file_id": a.get("drive_file_id"),
-                "nombre": a.get("nombre"),
-                "ruta_relativa": a.get("nombre"),
-            }
-            for a in archivos
-            if a.get("drive_file_id")
-        ]
-        if not payload_archivos:
-            return AnalyzeProcesoV2Response(
-                estado="partial",
-                proceso_id=request.proceso_id,
-                errores=["Los archivos RECU no tienen drive_file_id."],
-                sin_clasificar=[
-                    {"motivo": "sin_drive_file_id", "proceso_id": request.proceso_id}
-                ],
-            )
-
-        try:
-            armado = await armar_markdown_expediente(
-                proceso_id=request.proceso_id,
-                archivos=payload_archivos,
-                radicado=request.radicado,
-                ocr_fallback=request.ocr_fallback,
-                authorization=authorization,
-            )
-        except Exception as exc:
-            logger.exception("Fallo markdown core proceso_id=%s", request.proceso_id)
-            return AnalyzeProcesoV2Response(
-                estado="error",
-                proceso_id=request.proceso_id,
-                errores=[f"Error armando markdown en core: {exc}"],
-            )
-
-        markdown = str(armado.get("markdown") or "")
         documentos = parsear_expediente_md(markdown)
         inventario = [
             DocumentoInventarioDTO(
@@ -105,14 +54,15 @@ class AnalyzeProcesoUseCase:
                 sin_clasificar=[
                     {"motivo": "markdown_sin_documentos", "proceso_id": request.proceso_id}
                 ],
-                trace={
-                    "archivos_recu": len(archivos),
-                    "archivos_con_drive": len(payload_archivos),
-                },
+                trace={"documentos_parseados": 0, "modo": request.modo},
             )
 
         db_engine = create_db_engine()
-        catalog_engine = CatalogEngineAdapter(db_engine, authorization=authorization)
+        catalog_engine = CatalogEngineAdapter(
+            db_engine,
+            authorization=authorization,
+            partes_proceso=request.partes_proceso,
+        )
         catalog_engine.proceso_id = request.proceso_id
         set_catalog_engine(catalog_engine)
         try:
@@ -141,7 +91,7 @@ class AnalyzeProcesoUseCase:
                 estado="error",
                 proceso_id=request.proceso_id,
                 documentos=inventario,
-                errores=[f"Error clasificando documentos: {exc}"],
+                errores=[f"Error clasificando documentos: {type(exc).__name__}: {exc}"],
             )
         finally:
             clear_catalog_engine()
@@ -155,14 +105,11 @@ class AnalyzeProcesoUseCase:
             errores=[] if actuaciones else ["Ninguna frase pudo clasificarse."],
             sin_clasificar=sin_clasificar,
             trace={
-                "archivos_recu": len(archivos),
-                "archivos_con_drive": len(payload_archivos),
                 "documentos_parseados": len(inventario),
                 "frases": len(actuaciones),
-                "archivos_ok_core": armado.get("archivos_ok"),
-                "archivos_error_core": armado.get("archivos_error"),
                 "modo": request.modo,
                 "usar_llm": bool(getattr(request, "usar_llm", True)),
+                "partes_proceso_recibidas": bool(request.partes_proceso),
                 "clasificacion_pendiente": False,
             },
         )

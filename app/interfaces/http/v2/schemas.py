@@ -44,8 +44,11 @@ class AnalyzeProcesoV2Request(BaseModel):
     proceso_id: int
     radicado: str | None = None
     modo: Literal["preview", "commit"] = "preview"
-    ocr_fallback: bool = True
     usar_llm: bool = True
+    # Markdown del expediente armado por judicial/core. Obligatorio: SVP solo clasifica.
+    markdown: str = Field(..., min_length=1)
+    # Acreedor/deudor ya resueltos en judicial (evita callback HTTP a judicial).
+    partes_proceso: dict | None = None
 
 
 class DocumentoInventarioDTO(BaseModel):
