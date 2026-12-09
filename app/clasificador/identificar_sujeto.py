@@ -588,6 +588,10 @@ def _limpiar_nombre_parte(nombre: str) -> str:
     nom = re.sub(r"^(?:NOMBRE|APELLIDO|PARTE)\s+", "", nom, flags=re.I)
     nom = re.sub(r"\s*/\s*ACCIONANTE.*$", "", nom, flags=re.I)
     nom = re.sub(r"\bSAS\b", "S.A.S.", nom, flags=re.I)
+    # Colapsar sufijos societarios duplicados (ej. "S.A.S S.A.S." -> "S.A.S.")
+    nom = re.sub(r"\bS\.?A\.?S\.?(?:\s+S\.?A\.?S\.?)+", "S.A.S.", nom, flags=re.I)
+    nom = re.sub(r"\bS\.?A\.?(?:\s+S\.?A\.?)+", "S.A.", nom, flags=re.I)
+    nom = re.sub(r"\bLTDA\.?(?:\s+LTDA\.?)+", "LTDA.", nom, flags=re.I)
     return _limpia_nombre(nom)
 
 

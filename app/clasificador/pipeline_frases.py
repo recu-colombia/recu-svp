@@ -68,13 +68,16 @@ def tipos_del_documento(tipo_principal: str, texto: str) -> list[str]:
         return tipos
     upper = raw.upper()
     if principal in {DEMANDA, REFORMA}:
-        if re.search(
+        m_mc = re.search(
             r"(?:^|\n)\s*(?:[IVX]+\.?\s*)?(?:CAP[IÍ]TULO\s+[IVX]+\.?\s*)?MEDIDAS\s+CAUTELARES\b",
             raw,
             re.I,
-        ) or re.search(r"(?:^|\n)\s*SOLICITUD\s+DE\s+MEDIDAS?\b", raw, re.I):
-            if MEMORIAL not in tipos:
-                tipos.append(MEMORIAL)
+        ) or re.search(r"(?:^|\n)\s*SOLICITUD\s+DE\s+MEDIDAS?\b", raw, re.I)
+        if m_mc:
+            bloque_mc = raw[m_mc.start() : m_mc.start() + 1200]
+            if re.search(r"embarg|secuestr|decret(?:e|ar)\s+(?:las?\s+)?medida|cautelar", bloque_mc, re.I):
+                if MEMORIAL not in tipos:
+                    tipos.append(MEMORIAL)
         if re.search(r"\bRESUELVE\b.{0,600}\bDECRET", raw, re.I | re.S):
             if AUTO not in tipos:
                 tipos.append(AUTO)
@@ -413,7 +416,11 @@ def generar_frases_documentos(
             for verbo in verbos:
                 if not verbo.verbo or verbo.verbo_id is None:
                     continue
-                ventana = verbo.fragmento or texto
+                # DEMANDA/REFORMA devuelve fragmento="PRETENDE"; CD necesita el texto completo.
+                if tipo in {DEMANDA, REFORMA} or (verbo.fragmento or "").strip().upper() == "PRETENDE":
+                    ventana = texto
+                else:
+                    ventana = verbo.fragmento or texto
                 cds = identificar_complementos_directos(
                     tipo,
                     verbo.verbo,
@@ -435,6 +442,16 @@ def generar_frases_documentos(
                     continue
 
                 for cd in cds:
+                    if (
+                        cd.texto_libre
+                        and not nombre_interviniente
+                        and fecha_hit.fecha is None
+                        and re.match(
+                            r"(?i)^(esperamos haber atendido|cordialmente|atentamente|gracias por su atenci[oó]n)",
+                            (cd.complemento or "").strip(),
+                        )
+                    ):
+                        continue
                     ancla = (cd.fragmento or verbo.fragmento or texto or "")[:4000]
                     if cd.texto_libre and cd.complemento:
                         ancla = cd.complemento

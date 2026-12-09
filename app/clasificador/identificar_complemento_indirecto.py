@@ -154,7 +154,10 @@ def extraer_ci_abierto(texto: str, nombre_cd: str) -> str:
         partes = var.split()
         if not partes:
             continue
-        rx = re.compile(r"\s+".join(re.escape(p) for p in partes), re.IGNORECASE)
+        rx = re.compile(
+            r"\b" + r"\s+".join(re.escape(p) for p in partes) + r"\b",
+            re.IGNORECASE,
+        )
         m = rx.search(t)
         if m and m.end() > mejor_fin:
             mejor_fin = m.end()

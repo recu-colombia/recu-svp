@@ -80,8 +80,12 @@ _ALIAS: dict[str, tuple[str, ...]] = {
     "so pena de desistimiento tacito": (
         "so pena de desistimiento tacito",
         "desistimiento tacito",
+        "previo desistimiento tacito",
+        "so pena de dar aplicacion al desistimiento",
         "articulo 317",
         "art 317",
+        "termino de treinta (30) dias",
+        "treinta (30) dias",
         "notificacion electronica",
         "certificado de notificacion",
     ),
@@ -444,6 +448,36 @@ def _llm_cd(
     return out
 
 
+def _limpiar_encabezado_auto(texto: str) -> str:
+    """Elimina membrete/radicado/partes del inicio de un auto antes de armar CD abierto."""
+    t = (texto or "").strip()
+    if not t:
+        return ""
+    m_cuerpo = re.search(
+        r"(?i)\b(?:resuelve|dispone|se\s+requiere|requi[eé]r(?:ese|ase)|requiere\s+a\s+la\s+parte|"
+        r"ord[eé]n(?:ese|ase)|para\s+los\s+fines\s+pertinentes|se\s+incorpora)\b",
+        t,
+    )
+    if m_cuerpo and m_cuerpo.start() > 0:
+        cabeza = _plano(t[: m_cuerpo.start()])
+        if any(k in cabeza for k in ("juzgado", "radicado", "demandante", "demandado", "rama judicial")):
+            return t[m_cuerpo.start() :].strip()
+    lineas = [ln.strip() for ln in t.splitlines() if ln.strip()]
+    sin_cab: list[str] = []
+    en_cabecera = True
+    for ln in lineas:
+        pl = _plano(ln)
+        if en_cabecera and re.match(
+            r"^(?:republica de colombia|rama judicial|juzgado\b|proceso\b|radicado\b|rad\.?\b|"
+            r"demandante\b|demandado\b|ejecutante\b|ejecutado\b|asunto\b|referencia\b|auto\s+(?:interlocutorio|de\s+sustanciacion)\b)",
+            pl,
+        ):
+            continue
+        en_cabecera = False
+        sin_cab.append(ln)
+    return "\n".join(sin_cab).strip() or t
+
+
 def _unidades_texto(
     tipo: str,
     texto: str,
@@ -592,20 +626,35 @@ def identificar_complementos_directos(
             )
         ]
     if verbo_u == "SOLICITA" and forma:
-        cat = next((c for c in catalogo if (c.nombre or "") == forma), None)
-        frag = re.sub(r"\s+", " ", texto or "").strip() or forma
-        return [
-            IdentificacionCD(
-                forma,
-                cat.id if cat is not None else None,
-                cat is None,
-                FUENTE_REGEX if cat is not None else FUENTE_ABIERTO,
-                frag[:400],
-                "",
-                verbo_u,
-                vid,
+        p_sol = _plano(texto or "")[:1200]
+        es_cumplimiento = bool(
+            forma == "PROCESO POR DESISTIMIENTO TÁCITO"
+            and re.search(
+                r"cumpl(?:e|imiento)|aporta(?:r)?\s+notific|allega(?:r)?\s+(?:la\s+)?(?:copia|notific|constancia)|"
+                r"en\s+atencion\s+al\s+auto|constancia\s+de\s+notific|requerimiento\s+previo",
+                p_sol,
             )
-        ]
+            and not re.search(
+                r"solicito\s+(?:se\s+)?(?:decrete|declare)\s+(?:la\s+)?terminacion|"
+                r"terminacion\s+del\s+proceso\s+por\s+desistimiento",
+                p_sol,
+            )
+        )
+        if not es_cumplimiento:
+            cat = next((c for c in catalogo if (c.nombre or "") == forma), None)
+            frag = re.sub(r"\s+", " ", texto or "").strip() or forma
+            return [
+                IdentificacionCD(
+                    forma,
+                    cat.id if cat is not None else None,
+                    cat is None,
+                    FUENTE_REGEX if cat is not None else FUENTE_ABIERTO,
+                    frag[:400],
+                    "",
+                    verbo_u,
+                    vid,
+                )
+            ]
     if verbo_u == "SOLICITA" and re.search(
         r"solicitud de nulidad|solicito la nulidad", _plano(texto or "")[:800]
     ):
@@ -852,10 +901,23 @@ def identificar_complementos_directos(
         mand = next((c for c in catalogo if "MANDAMIENTO" in (c.nombre or "")), None)
         if mand is not None:
             out_l: list[IdentificacionCD] = []
+            vistos_libra: set[str] = set()
             for et, cuerpo in unidades or [("", texto or "")]:
                 frag = re.sub(r"\s+", " ", cuerpo).strip()
                 if not frag:
                     continue
+                p_frag = _plano(frag)
+                # Evitar clasificar el aviso de términos de pago/excepciones (5 y 10 días) como LIBRA.
+                if re.search(
+                    r"(?:termino|plazo)\s+de\s+(?:cinco|5)\s*(?:\(\s*5\s*\))?\s*dias\s+para\s+pagar|"
+                    r"(?:diez|10)\s*(?:\(\s*10\s*\))?\s*dias\s+para\s+(?:proponer\s+)?excepcion",
+                    p_frag[:400],
+                ) and not re.search(r"librar\s+mandamiento|\$\s*[\d.,]+", p_frag[:220]):
+                    continue
+                clave_l = p_frag[:180]
+                if clave_l in vistos_libra:
+                    continue
+                vistos_libra.add(clave_l)
                 out_l.append(
                     IdentificacionCD(
                         mand.nombre,
@@ -963,7 +1025,8 @@ def identificar_complementos_directos(
                 h.verbo_id = vid
                 out.append(h)
             continue
-        frag = re.sub(r"\s+", " ", cuerpo).strip()
+        limpio = _limpiar_encabezado_auto(cuerpo) if tipo == AUTO else cuerpo
+        frag = re.sub(r"\s+", " ", limpio).strip()
         if frag and (abierto or not hits):
             out.append(
                 IdentificacionCD(

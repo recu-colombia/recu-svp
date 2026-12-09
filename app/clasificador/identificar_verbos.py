@@ -736,7 +736,8 @@ def _falso_positivo_verbo(nombre: str, cuerpo: str) -> bool:
     ):
         return True
     if nombre == "LEVANTA" and re.search(
-        r"no se ordena el levantamiento|no fueron decretadas|no hay lugar a levantar|"
+        r"no se ordena el levantamiento|no fueron decretadas|no se decretaron|no se decreto|"
+        r"sin que se hayan decretado|toda vez que no se decret|no hay lugar a levantar|"
         r"previo a ordenar el levantamiento|para efectos del levantamiento|"
         r"preste caucion|prestar caucion",
         p[:400],
@@ -847,6 +848,13 @@ def _numeral_omitible(cuerpo: str) -> bool:
     if _es_librar_oficio_no_mandamiento(cuerpo):
         return True
     if re.search(r"conceder un termino.{0,140}subsan", p):
+        return True
+    if re.search(
+        r"(?:termino|plazo)\s+de\s+(?:cinco|5)\s*(?:\(\s*5\s*\))?\s*dias\s+para\s+pagar|"
+        r"(?:cinco|5)\s*(?:\(\s*5\s*\))?\s*dias\s+para\s+pagar.{0,120}(?:diez|10)\s*(?:\(\s*10\s*\))?\s*dias\s+para\s+(?:proponer\s+)?excepcion|"
+        r"(?:diez|10)\s*(?:\(\s*10\s*\))?\s*dias\s+para\s+(?:proponer\s+)?excepcion",
+        p[:400],
+    ) and not re.search(r"librar\s+mandamiento|\$\s*[\d.,]+", p[:220]):
         return True
     return bool(re.search(r"se resolvera sobre las restantes", p[:160]))
 
