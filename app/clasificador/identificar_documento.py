@@ -520,6 +520,8 @@ def identificar_documento(
     tipo = _decidir(por_nombre, por_regex)
     if tipo == CONSTANCIA and _cuerpo_es_oficio(texto):
         tipo = OFICIO
+    elif tipo == CONSTANCIA and es_remision_al_juzgado(texto):
+        tipo = MEMORIAL
     tipo = _ajustar_por_carpeta(tipo, por_regex, ruta, texto)
     return IdentificacionDocumento(
         tipo=tipo,

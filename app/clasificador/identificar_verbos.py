@@ -1243,12 +1243,15 @@ def _es_cumple_notificacion(nombre_pdf: str, texto: str) -> bool:
     t = _plano((texto or "")[:4000])
     if re.search(r"notific", n) and not re.search(r"requiere|prorroga|inadmit|rechaz", n):
         return True
+    if re.search(r"cumpl(?:e|imiento).{0,24}requerim", n):
+        return True
     return bool(
         re.search(r"se realizo la notificaci", t)
         or re.search(r"se surtio la notificaci", t)
         or re.search(r"quedo notificado", t)
         or re.search(r"informar que se realiz", t)
         or re.search(r"se notifica el auto admisorio", t)
+        or re.search(r"cumplimiento\s+(?:al|del)\s+requerimiento", t)
     )
 
 
@@ -2166,7 +2169,12 @@ def identificar_verbos(
         if llm:
             fused = _fusionar_verbos_llm(hits, llm)
             permitidos = {v.id for v in catalogo}
-            fused = [h for h in fused if h.verbo_id in permitidos]
+            fused = [
+                h
+                for h in fused
+                if h.verbo_id in permitidos
+                and not _falso_positivo_verbo(h.verbo, h.fragmento or "")
+            ]
             if tipo in {DEMANDA, REFORMA}:
                 return _filtrar_complementos(fused, catalogo)
             if tipo in {AUTO, SENTENCIA}:

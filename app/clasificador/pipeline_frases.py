@@ -52,6 +52,27 @@ class EstadoFrases:
     siguiente_id: int = 1
 
 
+def _bloque_medidas_cautelares(texto: str, max_chars: int = 3500) -> str:
+    raw = texto or ""
+    m_mc = re.search(
+        r"(?:^|\n)\s*(?:[IVX]+\.?\s*)?(?:CAP[IÍ]TULO\s+[IVX]+\.?\s*)?MEDIDAS\s+CAUTELARES\b",
+        raw,
+        re.I,
+    ) or re.search(r"(?:^|\n)\s*SOLICITUD\s+DE\s+MEDIDAS?\b", raw, re.I)
+    if not m_mc:
+        return ""
+    ini = m_mc.start()
+    resto = raw[ini:]
+    m_fin = re.search(
+        r"(?im)\n\s*(?:[IVX]+\.?\s*)?(?:PRUEBAS|ANEXOS|FUNDAMENTOS|COMPETENCIA|"
+        r"NOTIFICACIONES|JURAMENTO|CUANT[IÍ]A|PROCESO\s*,?\s*COMPETENCIA)\b",
+        resto[40:],
+    )
+    if m_fin:
+        return resto[: 40 + m_fin.start()][:max_chars].strip()
+    return resto[:max_chars].strip()
+
+
 def tipos_del_documento(tipo_principal: str, texto: str) -> list[str]:
     tipos: list[str] = []
     principal = (tipo_principal or "").strip().upper()
@@ -340,6 +361,11 @@ def generar_frases_documentos(
 
         for tipo in tipos_del_documento(principal, texto):
             tipo_id = TIPOS_ID.get(tipo)
+            texto_tipo = texto
+            if principal in {DEMANDA, REFORMA} and tipo == MEMORIAL:
+                texto_tipo = _bloque_medidas_cautelares(texto)
+                if not texto_tipo:
+                    continue
             sujeto_hit = identificar_sujeto(
                 tipo,
                 texto,
@@ -392,7 +418,7 @@ def generar_frases_documentos(
 
             verbos = identificar_verbos(
                 tipo,
-                texto,
+                texto_tipo,
                 nombre_pdf=doc.nombre,
                 usar_llm=usar_llm,
                 engine=engine,
@@ -413,14 +439,22 @@ def generar_frases_documentos(
                     verbos, estado.previas, estado.usados
                 )
 
+            intereses_mandamiento_emitidos = False
             for verbo in verbos:
                 if not verbo.verbo or verbo.verbo_id is None:
                     continue
                 # DEMANDA/REFORMA devuelve fragmento="PRETENDE"; CD necesita el texto completo.
                 if tipo in {DEMANDA, REFORMA} or (verbo.fragmento or "").strip().upper() == "PRETENDE":
-                    ventana = texto
+                    ventana = texto_tipo
+                elif (
+                    tipo == AUTO
+                    and verbo.verbo == "REQUIERE"
+                    and re.search(r"so\s+pena|desistimiento\s+t[aá]cito", texto_tipo, re.I)
+                    and not re.search(r"so\s+pena|desistimiento\s+t[aá]cito", verbo.fragmento or "", re.I)
+                ):
+                    ventana = texto_tipo
                 else:
-                    ventana = verbo.fragmento or texto
+                    ventana = verbo.fragmento or texto_tipo
                 cds = identificar_complementos_directos(
                     tipo,
                     verbo.verbo,
@@ -472,6 +506,23 @@ def generar_frases_documentos(
                         antecedente_forzado=ant_forzado,
                         documento_url=doc.nombre,
                     )
+
+                    # Consolidar intereses moratorios repetitivos en un mismo auto de mandamiento.
+                    if (
+                        tipo == AUTO
+                        and verbo.verbo == "LIBRA"
+                        and "MANDAMIENTO DE PAGO" in (cd.complemento or "").upper()
+                    ):
+                        ci_txt = (ci.texto or "").strip()
+                        es_solo_intereses = bool(
+                            ci_txt
+                            and "$" not in ci_txt
+                            and re.search(r"inter[eé]s(?:es)?\s+(?:de\s+mora|moratori)", ci_txt, re.I)
+                        )
+                        if es_solo_intereses:
+                            if intereses_mandamiento_emitidos:
+                                continue
+                            intereses_mandamiento_emitidos = True
 
                     id_local = estado.siguiente_id
                     estado.siguiente_id += 1

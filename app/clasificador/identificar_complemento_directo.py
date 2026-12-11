@@ -300,8 +300,20 @@ def _es_pretension_util(cuerpo: str) -> bool:
     )
 
 
+_RE_ORDINAL_PEGADO = re.compile(
+    r"(?<=[0-9a-záéíóúñ.)])"
+    r"(?=(?:PRIMERO|PRIMERA|SEGUNDO|SEGUNDA|TERCERO|TERCERA|CUARTO|CUARTA|"
+    r"QUINTO|QUINTA|SEXTO|SEXTA|S[EÉ]PTIMO|S[EÉ]PTIMA|OCTAVO|OCTAVA|NOVENO|NOVENA|"
+    r"DECIMO(?:TERCERO|CUARTO|QUINTO|SEXTO|S[EÉ]PTIMO|OCTAVO|NOVENO)|"
+    r"UND[EÉ]CIMO|DUOD[EÉ]CIMO|"
+    r"D[EÉ]CIMO(?:\s+(?:PRIMERO|SEGUNDO|TERCERO|CUARTO|QUINTO))?)"
+    r"\s*[.:\-–])"
+)
+
+
 def _partir_pretensiones(texto: str) -> list[tuple[str, str]]:
-    partes = _partir_numerales(texto)
+    texto_norm = _RE_ORDINAL_PEGADO.sub("\n", texto or "")
+    partes = _partir_numerales(texto_norm)
     if not partes:
         cuerpo = (texto or "").strip()
         if cuerpo and _es_pretension_util(cuerpo):
@@ -446,6 +458,28 @@ def _llm_cd(
         vistos.add(cat.id)
         out.append(IdentificacionCD(cat.nombre, cat.id, False, FUENTE_LLM, texto[:180]))
     return out
+
+
+def _limpiar_texto_abierto(texto: str, *, es_auto: bool = False) -> str:
+    """Limpia encabezados Outlook, membretes, prefijos de numeral crudos y pies de página."""
+    t = _limpiar_encabezado_auto(texto) if es_auto else (texto or "").strip()
+    if not t:
+        return ""
+    if re.search(r"(?i)^\s*outlook\b.{0,300}\b(?:desde|de|from)\s*:", t[:400], re.S):
+        m_cuerpo = re.search(
+            r"(?i)\b(?:respetado|cordial\s+saludo|buen(?:os|as)\s+d[ií]as|se[ñn]or(?:es|a)?\s+juez|"
+            r"me\s+permito|nos\s+permitimos|por\s+medio\s+del\s+presente|asunto\s*:)\b",
+            t,
+        )
+        if m_cuerpo:
+            t = t[m_cuerpo.start() :]
+    t = re.split(
+        r"(?i)(?:consejo\s+seccional\s+de\s+la\s+judicatura|p[aá]gina\s+\d+\s+de\s+\d+|firmado\s+por\s*:)",
+        t,
+        maxsplit=1,
+    )[0]
+    t = re.sub(r"^\s*(?:\d{1,2}\s*[:.)\-–]\s*|:\s*)+", "", t)
+    return re.sub(r"\s+", " ", t).strip()
 
 
 def _limpiar_encabezado_auto(texto: str) -> str:
@@ -968,33 +1002,25 @@ def identificar_complementos_directos(
                         )
                     )
             else:
-                hits = _buscar_cd_regex(cuerpo, catalogo)
-                if hits:
-                    h = hits[0]
-                    h.numeral = et
-                    h.verbo = verbo_u
-                    h.verbo_id = vid
-                    out_pe.append(h)
-                elif abierto:
-                    out_pe.append(
-                        IdentificacionCD(
-                            frag[:500],
-                            None,
-                            True,
-                            FUENTE_ABIERTO,
-                            frag[:240],
-                            et,
-                            verbo_u,
-                            vid,
-                        )
+                out_pe.append(
+                    IdentificacionCD(
+                        frag[:500],
+                        None,
+                        True,
+                        FUENTE_ABIERTO,
+                        frag[:240],
+                        et,
+                        verbo_u,
+                        vid,
                     )
+                )
         if out_pe:
             return out_pe
 
     if abierto and not catalogo:
         out: list[IdentificacionCD] = []
         for et, cuerpo in unidades:
-            frag = re.sub(r"\s+", " ", cuerpo).strip()
+            frag = _limpiar_texto_abierto(cuerpo, es_auto=(tipo == AUTO))
             if not frag:
                 continue
             out.append(
@@ -1015,6 +1041,14 @@ def identificar_complementos_directos(
     for et, cuerpo in unidades:
         hits = _buscar_cd_regex(cuerpo, catalogo)
         if hits:
+            if verbo_u == "CUMPLE" and any(
+                "desistimiento" in _plano(h.complemento or "") for h in hits
+            ):
+                hits = [
+                    h
+                    for h in hits
+                    if _plano(h.complemento or "") != "orden"
+                ]
             vistos_n: set[int] = set()
             for h in hits:
                 if h.complemento_id in vistos_n:
@@ -1025,8 +1059,7 @@ def identificar_complementos_directos(
                 h.verbo_id = vid
                 out.append(h)
             continue
-        limpio = _limpiar_encabezado_auto(cuerpo) if tipo == AUTO else cuerpo
-        frag = re.sub(r"\s+", " ", limpio).strip()
+        frag = _limpiar_texto_abierto(cuerpo, es_auto=(tipo == AUTO))
         if frag and (abierto or not hits):
             out.append(
                 IdentificacionCD(

@@ -6,7 +6,7 @@ def construir_predicado(complemento_directo, conector, complemento_indirecto):
     con = (conector or "").strip()
     partes = [(complemento_directo or "").strip()]
     ya_tiene = bool(ci and con and ci.upper().startswith(con.upper()))
-    if con and not ya_tiene:
+    if ci and con and not ya_tiene:
         partes.append(con)
     if ci:
         partes.append(ci)

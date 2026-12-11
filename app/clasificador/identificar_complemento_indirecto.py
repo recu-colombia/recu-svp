@@ -169,6 +169,25 @@ def extraer_ci_abierto(texto: str, nombre_cd: str) -> str:
         "",
         t,
     ).strip()
+    # Limpiar membretes de oficio si el texto arrancó desde el encabezado.
+    if re.search(
+        r"(?i)(?:consejo\s+superior\s+de\s+la\s+judicatura|rep[uú]blica\s+de\s+colombia).{0,350}oficio\s+n",
+        t[:500],
+        re.S,
+    ):
+        m_cuerpo = re.search(
+            r"(?i)\b(?:comunico\s+a\s+usted|me\s+permito\s+(?:comunicar|informar|remitir)|"
+            r"s[ií]rvase|por\s+medio\s+del\s+presente|en\s+cumplimiento)\b",
+            t,
+        )
+        if m_cuerpo:
+            t = t[m_cuerpo.start() :]
+    # Limpiar pies de página institucionales y firmas electrónicas.
+    t = re.split(
+        r"(?i)(?:consejo\s+seccional\s+de\s+la\s+judicatura|p[aá]gina\s+\d+\s+de\s+\d+|firmado\s+por\s*:)",
+        t,
+        maxsplit=1,
+    )[0]
     t = re.sub(r"\s+", " ", t).strip(" \n\t.:;,-")
     return t[:500]
 
@@ -1790,7 +1809,29 @@ def identificar_complemento_indirecto(
                     ant_id = None
                     conector_id = CONECTOR_PORQUE_ID
 
+        if verbo_u == "CUMPLE" and ant_id is None and "desistimiento" in _plano(cd_nom):
+            for prev in reversed(frases_previas or []):
+                if (prev.get("verbo") or "").upper() == "REQUIERE" and "desistimiento" in _plano(
+                    prev.get("complemento_directo") or ""
+                ):
+                    pid = prev.get("id") or prev.get("actuacion_id")
+                    if pid is not None:
+                        ant_id = int(pid)
+                        fuente = FUENTE_REGLA if not texto_ci else FUENTE_HIBRIDO
+                        break
+
+        # Evitar duplicar el texto del CD abierto dentro del CI.
+        if complemento_directo_id is None and texto_ci and cd_nom:
+            p_cd = _plano(cd_nom)
+            p_ci = _plano(texto_ci)
+            if p_cd and p_ci and (p_ci in p_cd or p_cd in p_ci):
+                texto_ci = ""
+                conector_id = None
+
         conector = engine.get_conector(conector_id) if conector_id else ""
+        if not (texto_ci or "").strip():
+            conector = ""
+            conector_id = None
         ci_guardado = _ci_sin_conector(texto_ci, conector)
         predicado = construir_predicado(cd_nom, conector, texto_ci)
         frase = ""
