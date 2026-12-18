@@ -35,10 +35,10 @@ Ejemplo rapido:
 ```env
 OPENAI_API_KEY=sk-...
 OPENAI_BASE_URL=https://api.openai.com/v1
-AI_MODEL_CHEAP=gpt-4.1-mini
-AI_MODEL_STRONG=gpt-4.1
+AI_MODEL_CHEAP=deepseek/deepseek-flash
+AI_MODEL_STRONG=deepseek/deepseek-flash
 AI_MAX_TOKENS=1000
-AI_TEMPERATURE=0.1
+AI_TEMPERATURE=0
 ```
 
 ## Endpoint principal

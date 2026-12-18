@@ -34,6 +34,7 @@ from app.clasificador.identificar_documento import (
     cuerpo_sobre_outlook,
     identificar_documento,
 )
+from app.clasificador.grammar_helpers import recortar_en_limite
 from app.clasificador.identificar_verbos import (
     FUENTE_LLM,
     FUENTE_REGEX,
@@ -238,7 +239,7 @@ def resolver_verbo_id(
         close_engine(eng, propio)
 
 
-def cuerpo_pretensiones(texto: str, max_chars: int = 8000) -> str:
+def cuerpo_pretensiones(texto: str, max_chars: int = 16000) -> str:
     t = texto or ""
     upper = t.upper()
     inicio = -1
@@ -251,6 +252,9 @@ def cuerpo_pretensiones(texto: str, max_chars: int = 8000) -> str:
     fin = len(t)
     for marca in (
         "II. HECHOS",
+        "II.HECHOS",
+        "II. HECHOS",
+        "\nII.",
         "\nHECHOS\n",
         "\nHECHOS.",
         "\nHECHOS ",
@@ -294,25 +298,48 @@ def _es_pretension_util(cuerpo: str) -> bool:
         return False
     return bool(
         re.search(
-            r"la suma|el valor|interes|capital|costas|agencias|librar mandamiento|\$",
+            r"la suma|el valor|por valor|interes|capital|costas|agencias|"
+            r"librar mandamiento|libre mandamiento|factura|pagare|titulo valor|\$",
             p,
         )
     )
 
 
-_RE_ORDINAL_PEGADO = re.compile(
-    r"(?<=[0-9a-záéíóúñ.)])"
-    r"(?=(?:PRIMERO|PRIMERA|SEGUNDO|SEGUNDA|TERCERO|TERCERA|CUARTO|CUARTA|"
+_ORDINALES_PRET = (
+    r"PRIMERO|PRIMERA|SEGUNDO|SEGUNDA|TERCERO|TERCERA|CUARTO|CUARTA|"
     r"QUINTO|QUINTA|SEXTO|SEXTA|S[EÉ]PTIMO|S[EÉ]PTIMA|OCTAVO|OCTAVA|NOVENO|NOVENA|"
     r"DECIMO(?:TERCERO|CUARTO|QUINTO|SEXTO|S[EÉ]PTIMO|OCTAVO|NOVENO)|"
     r"UND[EÉ]CIMO|DUOD[EÉ]CIMO|"
-    r"D[EÉ]CIMO(?:\s+(?:PRIMERO|SEGUNDO|TERCERO|CUARTO|QUINTO))?)"
-    r"\s*[.:\-–])"
+    r"D[EÉ]CIMO(?:\s+(?:PRIMERO|SEGUNDO|TERCERO|CUARTO|QUINTO))?"
 )
+
+_RE_ORDINAL_PEGADO = re.compile(
+    # Solo tras dígito o cierre: no partir DUODÉCIMO ni UNDÉCIMO por dentro.
+    r"(?<=[0-9.)])"
+    r"(?=(?:" + _ORDINALES_PRET + r")\s*[.:\-–])",
+    re.IGNORECASE,
+)
+
+_RE_ORDINAL_SEPARADO = re.compile(
+    r"(?<=[\s.;:])(?=(?:" + _ORDINALES_PRET + r")\s*[.:\-–])",
+    re.IGNORECASE,
+)
+
+
+def _limpiar_cuerpo_pretension(cuerpo: str) -> str:
+    t = (cuerpo or "").strip()
+    t = re.split(
+        r"(?i)\s+(?:II|III|IV|V)\.\s*(?:HECHOS|FUNDAMENTOS|PRUEBAS|MEDIDAS)?\s*$",
+        t,
+        maxsplit=1,
+    )[0]
+    t = re.sub(r"(?i)\s+(?:II|III|IV)\.\s*$", "", t).strip(" \t.;")
+    return t
 
 
 def _partir_pretensiones(texto: str) -> list[tuple[str, str]]:
     texto_norm = _RE_ORDINAL_PEGADO.sub("\n", texto or "")
+    texto_norm = _RE_ORDINAL_SEPARADO.sub("\n", texto_norm)
     partes = _partir_numerales(texto_norm)
     if not partes:
         cuerpo = (texto or "").strip()
@@ -349,6 +376,7 @@ def _partir_pretensiones(texto: str) -> list[tuple[str, str]]:
     vistos: list[str] = []
     limpios: list[tuple[str, str]] = []
     for et, c in out:
+        c = _limpiar_cuerpo_pretension(c)
         if not c or not _es_pretension_util(c):
             continue
         clave = _plano(c)[:160]
@@ -401,7 +429,7 @@ def _buscar_cd_regex(
                 cd.id,
                 False,
                 FUENTE_REGEX,
-                (texto[ini : min(len(texto), ini + 160)] if ini < len(texto) else frag)[:240],
+                recortar_en_limite(texto[ini:] if ini < len(texto) else (texto or frag), 900),
             )
         )
     return out
@@ -456,7 +484,7 @@ def _llm_cd(
         if cat is None or cat.id in vistos:
             continue
         vistos.add(cat.id)
-        out.append(IdentificacionCD(cat.nombre, cat.id, False, FUENTE_LLM, texto[:180]))
+        out.append(IdentificacionCD(cat.nombre, cat.id, False, FUENTE_LLM, recortar_en_limite(texto, 900)))
     return out
 
 
@@ -575,7 +603,7 @@ def identificar_complementos_directos(
                     pers.id,
                     False,
                     FUENTE_REGEX,
-                    frag[:400],
+                    recortar_en_limite(frag, 900),
                     "",
                     verbo_u,
                     vid,
@@ -603,7 +631,7 @@ def identificar_complementos_directos(
                     pers.id,
                     False,
                     FUENTE_REGEX,
-                    frag[:400],
+                    recortar_en_limite(frag, 900),
                     "",
                     verbo_u,
                     vid,
@@ -619,7 +647,7 @@ def identificar_complementos_directos(
                     dem.id,
                     False,
                     FUENTE_REGEX,
-                    frag[:400],
+                    recortar_en_limite(frag, 900),
                     "",
                     verbo_u,
                     vid,
@@ -635,7 +663,7 @@ def identificar_complementos_directos(
                 cat.id if cat is not None else None,
                 cat is None,
                 FUENTE_REGEX if cat is not None else FUENTE_ABIERTO,
-                frag[:400],
+                recortar_en_limite(frag, 900),
                 "",
                 verbo_u,
                 vid,
@@ -653,7 +681,7 @@ def identificar_complementos_directos(
                 cat.id if cat is not None else None,
                 cat is None,
                 FUENTE_REGEX if cat is not None else FUENTE_ABIERTO,
-                frag[:400],
+                recortar_en_limite(frag, 900),
                 "",
                 verbo_u,
                 vid,
@@ -683,7 +711,7 @@ def identificar_complementos_directos(
                     cat.id if cat is not None else None,
                     cat is None,
                     FUENTE_REGEX if cat is not None else FUENTE_ABIERTO,
-                    frag[:400],
+                    recortar_en_limite(frag, 900),
                     "",
                     verbo_u,
                     vid,
@@ -699,7 +727,7 @@ def identificar_complementos_directos(
                 None,
                 True,
                 FUENTE_ABIERTO,
-                frag[:400],
+                recortar_en_limite(frag, 900),
                 "",
                 verbo_u,
                 vid,
@@ -713,7 +741,7 @@ def identificar_complementos_directos(
                 None,
                 True,
                 FUENTE_ABIERTO,
-                frag[:400],
+                recortar_en_limite(frag, 900),
                 "",
                 verbo_u,
                 vid,
@@ -753,7 +781,7 @@ def identificar_complementos_directos(
                 None,
                 True,
                 FUENTE_ABIERTO,
-                frag[:400],
+                recortar_en_limite(frag, 900),
                 "",
                 verbo_u,
                 vid,
@@ -779,7 +807,7 @@ def identificar_complementos_directos(
                 None,
                 True,
                 FUENTE_ABIERTO,
-                frag[:400],
+                recortar_en_limite(frag, 900),
                 "",
                 verbo_u,
                 vid,
@@ -830,11 +858,11 @@ def identificar_complementos_directos(
             frag = (texto or "")[:240]
         return [
             IdentificacionCD(
-                frag[:240],
+                recortar_en_limite(frag, 900),
                 None,
                 True,
                 FUENTE_ABIERTO,
-                frag[:240],
+                recortar_en_limite(frag, 900),
                 "",
                 verbo_u,
                 vid,
@@ -854,7 +882,7 @@ def identificar_complementos_directos(
                     pret.id,
                     False,
                     FUENTE_REGEX,
-                    frag[:400],
+                    recortar_en_limite(frag, 900),
                     "",
                     verbo_u,
                     vid,
@@ -871,7 +899,7 @@ def identificar_complementos_directos(
                 None,
                 True,
                 FUENTE_ABIERTO,
-                frag[:400],
+                recortar_en_limite(frag, 900),
                 "",
                 verbo_u,
                 vid,
@@ -888,11 +916,11 @@ def identificar_complementos_directos(
             frag = re.sub(r"\s+", " ", m_rem.group(1)).strip(" -.,;")
             return [
                 IdentificacionCD(
-                    frag[:400],
+                    recortar_en_limite(frag, 900),
                     None,
                     True,
                     FUENTE_ABIERTO,
-                    frag[:400],
+                    recortar_en_limite(frag, 900),
                     "",
                     verbo_u,
                     vid,
@@ -908,7 +936,7 @@ def identificar_complementos_directos(
                     prac.id,
                     False,
                     FUENTE_REGEX,
-                    frag[:400],
+                    recortar_en_limite(frag, 900),
                     "",
                     verbo_u,
                     vid,
@@ -924,7 +952,7 @@ def identificar_complementos_directos(
                     ofi.id,
                     False,
                     FUENTE_REGEX,
-                    frag[:400],
+                    recortar_en_limite(frag, 900),
                     "",
                     verbo_u,
                     vid,
@@ -948,7 +976,21 @@ def identificar_complementos_directos(
                     p_frag[:400],
                 ) and not re.search(r"librar\s+mandamiento|\$\s*[\d.,]+", p_frag[:220]):
                     continue
-                clave_l = p_frag[:180]
+                ids_l = tuple(sorted(re.findall(r"fe[-\s]?0*(\d{2,})", p_frag)))
+                montos_l = tuple(sorted(re.findall(r"\$\s*[\d.'’]+", frag)))
+                concepto_l = (
+                    "intereses"
+                    if re.search(r"interes", p_frag) and "capital" not in p_frag
+                    else "capital"
+                )
+                clave_l = "|".join(
+                    (
+                        ",".join(ids_l),
+                        ",".join(montos_l),
+                        concepto_l,
+                        p_frag[:80] if not ids_l and not montos_l else "",
+                    )
+                )
                 if clave_l in vistos_libra:
                     continue
                 vistos_libra.add(clave_l)
@@ -958,7 +1000,7 @@ def identificar_complementos_directos(
                         mand.id,
                         False,
                         FUENTE_REGEX,
-                        frag[:400],
+                        recortar_en_limite(frag, 900),
                         et,
                         verbo_u,
                         vid,
@@ -982,7 +1024,7 @@ def identificar_complementos_directos(
                             pers_cd.id,
                             False,
                             FUENTE_REGEX,
-                            frag[:400],
+                            recortar_en_limite(frag, 900),
                             et,
                             verbo_u,
                             vid,
@@ -995,20 +1037,23 @@ def identificar_complementos_directos(
                             None,
                             True,
                             FUENTE_ABIERTO,
-                            frag[:400],
+                            recortar_en_limite(frag, 900),
                             et,
                             verbo_u,
                             vid,
                         )
                     )
             else:
+                frag = recortar_en_limite(_limpiar_cuerpo_pretension(frag), 700)
+                if not frag:
+                    continue
                 out_pe.append(
                     IdentificacionCD(
-                        frag[:500],
+                        frag,
                         None,
                         True,
                         FUENTE_ABIERTO,
-                        frag[:240],
+                        recortar_en_limite(frag, 700),
                         et,
                         verbo_u,
                         vid,
@@ -1020,16 +1065,16 @@ def identificar_complementos_directos(
     if abierto and not catalogo:
         out: list[IdentificacionCD] = []
         for et, cuerpo in unidades:
-            frag = _limpiar_texto_abierto(cuerpo, es_auto=(tipo == AUTO))
+            frag = recortar_en_limite(_limpiar_texto_abierto(cuerpo, es_auto=(tipo == AUTO)), 700)
             if not frag:
                 continue
             out.append(
                 IdentificacionCD(
-                    frag[:500],
+                    frag,
                     None,
                     True,
                     FUENTE_ABIERTO,
-                    frag[:240],
+                    recortar_en_limite(frag, 700),
                     et,
                     verbo_u,
                     vid,
@@ -1059,15 +1104,15 @@ def identificar_complementos_directos(
                 h.verbo_id = vid
                 out.append(h)
             continue
-        frag = _limpiar_texto_abierto(cuerpo, es_auto=(tipo == AUTO))
+        frag = recortar_en_limite(_limpiar_texto_abierto(cuerpo, es_auto=(tipo == AUTO)), 700)
         if frag and (abierto or not hits):
             out.append(
                 IdentificacionCD(
-                    frag[:500],
+                    frag,
                     None,
                     True,
                     FUENTE_ABIERTO,
-                    frag[:240],
+                    recortar_en_limite(frag, 700),
                     et,
                     verbo_u,
                     vid,
@@ -1090,13 +1135,14 @@ def identificar_complementos_directos(
             frag = re.sub(r"\s+", " ", cuerpo).strip()
             if not frag:
                 continue
+            frag = recortar_en_limite(frag, 700)
             out.append(
                 IdentificacionCD(
-                    frag[:500],
+                    frag,
                     None,
                     True,
                     FUENTE_ABIERTO,
-                    frag[:240],
+                    recortar_en_limite(frag, 700),
                     et,
                     verbo_u,
                     vid,

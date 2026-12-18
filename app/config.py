@@ -44,10 +44,10 @@ class Settings(BaseSettings):
 
     openai_api_key: str = Field(default="")
     openai_base_url: str | None = Field(default=None)
-    ai_model_cheap: str = Field(default="gpt-4.1-mini")
-    ai_model_strong: str = Field(default="gpt-4.1")
+    ai_model_cheap: str = Field(default="deepseek/deepseek-flash")
+    ai_model_strong: str = Field(default="deepseek/deepseek-flash")
     ai_max_tokens: int = Field(default=1000)
-    ai_temperature: float = Field(default=0.1)
+    ai_temperature: float = Field(default=0)
     ai_timeout: int = Field(default=60)
     ai_max_retries: int = Field(default=2)
     selection_confidence_threshold: float = Field(default=0.75)

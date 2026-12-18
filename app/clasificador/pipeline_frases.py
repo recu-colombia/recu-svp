@@ -18,6 +18,7 @@ from app.clasificador.identificar_complemento_indirecto import (
     asignar_pronunciamiento_mandamiento,
     identificar_complemento_indirecto,
 )
+from app.clasificador.revision_frases import revisar_actuaciones_con_ia
 from app.clasificador.identificar_documento import (
     ANEXO,
     AUTO,
@@ -338,6 +339,9 @@ def generar_frases_documentos(
     actuaciones: list[ActuacionGeneradaDTO] = []
     sin_clasificar: list[dict[str, str | int | float | None]] = []
     estado = EstadoFrases()
+    textos_por_documento: dict[str, str] = {}
+    frases_vistas: set[str] = set()
+    libras_vistas: set[str] = set()
     fecha_reparto, fragmento_reparto = _reparto_de_documentos(documentos)
     ordenados = ordenar_documentos_svp(
         documentos,
@@ -347,6 +351,7 @@ def generar_frases_documentos(
 
     for doc, texto in ordenados:
         texto = texto or doc.texto or ""
+        textos_por_documento[doc.nombre] = texto
         ide = identificar_documento(doc.nombre, texto, ruta=doc.ruta_relativa)
         principal = (ide.tipo or "").strip().upper()
         if principal == ANEXO or principal not in TIPOS_SVP:
@@ -523,6 +528,22 @@ def generar_frases_documentos(
                             if intereses_mandamiento_emitidos:
                                 continue
                             intereses_mandamiento_emitidos = True
+                        clave_l = f"{doc.nombre}|{re.sub(r'\s+', ' ', ci_txt).strip().lower()}"
+                        if ci_txt and clave_l in libras_vistas:
+                            continue
+                        if ci_txt:
+                            libras_vistas.add(clave_l)
+
+                    texto_previo = (ci.frase_svp or "").strip()
+                    clave_frase = ""
+                    if texto_previo:
+                        clave_frase = (
+                            f"{doc.nombre}|{re.sub(r'\s+', ' ', texto_previo).strip().lower()}"
+                        )
+                    if clave_frase and clave_frase in frases_vistas:
+                        continue
+                    if clave_frase:
+                        frases_vistas.add(clave_frase)
 
                     id_local = estado.siguiente_id
                     estado.siguiente_id += 1
@@ -593,4 +614,6 @@ def generar_frases_documentos(
                         )
                     )
 
+    if usar_llm:
+        actuaciones = revisar_actuaciones_con_ia(actuaciones, textos_por_documento)
     return actuaciones, sin_clasificar

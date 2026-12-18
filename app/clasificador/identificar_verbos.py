@@ -30,6 +30,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
+from app.clasificador.grammar_helpers import recortar_en_limite
 from app.clasificador.identificar_documento import (
     ANEXO,
     AUTO,
@@ -683,14 +684,14 @@ def _buscar_regex(texto: str, catalogo: Sequence[VerboCatalogo]) -> list[Identif
         if verbo.id in vistos:
             continue
         vistos.add(verbo.id)
-        ancho = 280 if verbo.nombre in {"TERMINA", "ARCHIVA", "LEVANTA"} else 80
+        ancho = 900 if verbo.nombre in {"TERMINA", "ARCHIVA", "LEVANTA", "ORDENA", "REQUIERE", "DECRETA", "NIEGA"} else 240
         snippet = original[max(0, pos) : min(len(original), pos + ancho)] if pos < len(original) else frag
         out.append(
             IdentificacionVerbo(
                 verbo.nombre,
                 verbo.id,
                 FUENTE_REGEX,
-                (snippet or frag).strip()[:240],
+                recortar_en_limite(snippet or frag, 900),
                 metodo=FUENTE_REGEX,
             )
         )
@@ -746,6 +747,20 @@ def _falso_positivo_verbo(nombre: str, cuerpo: str) -> bool:
     if nombre == "ORDENA" and re.match(r"no\s+(?:se\s+)?ordenar?\b", p):
         return True
     if nombre == "NIEGA" and re.search(r"\bningun", p[:40]):
+        return True
+    if nombre == "NIEGA" and re.search(
+        r"antes de decretar|previo a decretar|para efectos de decretar|"
+        r"dicha informacion puede ser adquirida|se ordena oficiar",
+        p,
+    ) and not re.search(r"\bniega\b|se niega|no se decreta|no acceder", p[:220]):
+        return True
+    if nombre == "ARCHIVA" and not re.search(
+        r"archiv(?:ese|ense)|se archiva|procedase.{0,30}archiv|"
+        r"se ordena el archivo|ordenar el archivo|archivar el (?:proceso|expediente)|"
+        r"archivo definitivo|procediendo.{0,40}al archivo|"
+        r"archivo de las presentes diligencias",
+        p,
+    ):
         return True
     if nombre == "CONCEDE" and re.search(r"termino|plazo|dias", p[:80]) and "recurso" not in p[:120]:
         return True
@@ -888,7 +903,7 @@ def _verbo_de_numeral(
     plano = _plano(cuerpo)
     palabras = [p for p in plano.split() if p != "resuelve"]
     cabeza = " ".join(palabras[:14])
-    original_cabeza = cuerpo.strip()[:500]
+    original_cabeza = cuerpo.strip()[:1200]
     # «Condénese en costas» es la condena, aunque el catálogo del auto
     # no liste el verbo y más abajo se diga que la liquidación se apruebe.
     if re.match(r"(?:condenes(?:e)?|condenar)\s+en\s+costas\b", plano):
@@ -904,7 +919,7 @@ def _verbo_de_numeral(
             cat_c.nombre,
             cat_c.id,
             FUENTE_REGEX,
-            original_cabeza[:500],
+            recortar_en_limite(original_cabeza, 900),
             metodo=FUENTE_REGEX,
         )
 
@@ -922,7 +937,7 @@ def _verbo_de_numeral(
         if _falso_positivo_verbo(nombre, cuerpo):
             continue
         return IdentificacionVerbo(
-            cat.nombre, cat.id, FUENTE_REGEX, original_cabeza[:500], metodo=FUENTE_REGEX
+            cat.nombre, cat.id, FUENTE_REGEX, recortar_en_limite(original_cabeza, 900), metodo=FUENTE_REGEX
         )
 
     mejor: Optional[tuple[int, int, VerboCatalogo]] = None
@@ -944,13 +959,13 @@ def _verbo_de_numeral(
             mejor = None
         else:
             return IdentificacionVerbo(
-                nombre, mejor[2].id, FUENTE_REGEX, original_cabeza[:500], metodo=FUENTE_REGEX
+                nombre, mejor[2].id, FUENTE_REGEX, recortar_en_limite(original_cabeza, 900), metodo=FUENTE_REGEX
             )
 
     decreta = por_nombre.get("DECRETA")
     if decreta is not None and _es_numeral_decreta_medida(cuerpo):
         return IdentificacionVerbo(
-            decreta.nombre, decreta.id, FUENTE_REGEX, original_cabeza[:500], metodo=FUENTE_REGEX
+            decreta.nombre, decreta.id, FUENTE_REGEX, recortar_en_limite(original_cabeza, 900), metodo=FUENTE_REGEX
         )
 
     ordena = por_nombre.get("ORDENA")
@@ -961,12 +976,12 @@ def _verbo_de_numeral(
             cabeza,
         ):
             return IdentificacionVerbo(
-                ordena.nombre, ordena.id, FUENTE_REGEX, original_cabeza[:240], metodo=FUENTE_REGEX
+                ordena.nombre, ordena.id, FUENTE_REGEX, recortar_en_limite(original_cabeza, 900), metodo=FUENTE_REGEX
             )
         if re.match(r"(?:procedase|procede)\b.*\barchiv", cabeza):
             archiva = por_nombre.get("ARCHIVA") or ordena
             return IdentificacionVerbo(
-                archiva.nombre, archiva.id, FUENTE_REGEX, original_cabeza[:240], metodo=FUENTE_REGEX
+                archiva.nombre, archiva.id, FUENTE_REGEX, recortar_en_limite(original_cabeza, 900), metodo=FUENTE_REGEX
             )
 
     hits = _filtrar_complementos(_buscar_regex(original_cabeza, catalogo), catalogo)
@@ -1109,7 +1124,7 @@ def _llm_verbos(
         if cat is None:
             continue
         numeral = str(fila.get("numeral") or "").strip()
-        frag = str(fila.get("fragmento") or texto[:180]).strip()[:240]
+        frag = recortar_en_limite(str(fila.get("fragmento") or texto[:900]), 900)
         clave = (cat.id, numeral.upper(), frag[:40])
         if clave in vistos:
             continue
@@ -1244,6 +1259,8 @@ def _es_cumple_notificacion(nombre_pdf: str, texto: str) -> bool:
     if re.search(r"notific", n) and not re.search(r"requiere|prorroga|inadmit|rechaz", n):
         return True
     if re.search(r"cumpl(?:e|imiento).{0,24}requerim", n):
+        return True
+    if re.search(r"allegacumplimiento|cumplimientorequerimiento", n.replace(" ", "")):
         return True
     return bool(
         re.search(r"se realizo la notificaci", t)
@@ -1514,7 +1531,7 @@ def _verbos_mandamiento(
                 verbo.nombre,
                 verbo.id,
                 FUENTE_REGEX,
-                cuerpo[:400],
+                cuerpo[:900],
                 numeral=etiqueta,
                 metodo=FUENTE_REGEX,
             )
@@ -1564,7 +1581,7 @@ def _verbos_mandamiento(
             if hit.verbo == "LIBRA" and not _es_concepto_pago(cuerpo):
                 continue
             hit.numeral = et
-            hit.fragmento = f"{et}: {cuerpo[:180]}".strip()
+            hit.fragmento = f"{et}: {cuerpo[:900]}".strip()
             out.append(hit)
 
     if intro_libra and not any(h.verbo == "LIBRA" for h in out):
@@ -1895,6 +1912,23 @@ def identificar_verbos(
                 v.id,
                 FUENTE_FIJO,
                 "envío del enlace del expediente",
+                metodo=FUENTE_FIJO,
+            )
+        ]
+
+    if tipo == MEMORIAL and _es_cumple_notificacion(nombre_pdf, texto) and not re.search(
+        r"solicito\s+(?:se\s+)?(?:decrete|declare)\s+(?:la\s+)?terminacion|"
+        r"terminacion\s+del\s+proceso\s+por\s+desistimiento",
+        _plano(texto or ""),
+    ):
+        cat = catalogo_tipo(tipo, engine)
+        v = next((x for x in cat if x.nombre == "CUMPLE"), _verbo(41, "CUMPLE"))
+        return [
+            IdentificacionVerbo(
+                v.nombre,
+                v.id,
+                FUENTE_FIJO,
+                (texto or "")[:1200],
                 metodo=FUENTE_FIJO,
             )
         ]

@@ -21,7 +21,11 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-from app.clasificador.grammar_helpers import construir_frase_completa, construir_predicado
+from app.clasificador.grammar_helpers import (
+    construir_frase_completa,
+    construir_predicado,
+    recortar_en_limite,
+)
 from app.clasificador.identificar_complemento_directo import _variantes_cd
 from app.clasificador.identificar_documento import (
     ANEXO,
@@ -77,9 +81,17 @@ def extraer_ci_medida_acto(texto: str, nombre_cd: str = "") -> str:
         resto = t[m.end() :]
         # «MEDIDA CAUTELAR INNOMINADA» es el título del pedido siguiente,
         # no el bien. Si detrás no hay un embargo, se conserva el texto.
-        if len(resto) > 40 and not re.match(r"(?i)innominada\b", resto):
+        if (
+            len(resto) > 40
+            and not re.match(r"(?i)innominada\b", resto)
+            and not re.match(r"(?i)solicitad", resto)
+        ):
             t = resto
-    m2 = re.search(r"(?is)\b(embargo|retenci[oó]n preventiva|secuestro)\b", t)
+    m2 = re.search(
+        r"(?is)\b((?:el\s+)?embargo(?:\s+preventivo)?(?:\s+y\s+retenci[oó]n)?|"
+        r"retenci[oó]n preventiva|secuestro)\b",
+        t,
+    )
     if m2:
         t = t[m2.start() :]
     t = re.sub(r"(?i)\s*l[ií]brese(?:n)?(?:\s+los)?\s+oficios?\s*\.?", " ", t)
@@ -93,7 +105,12 @@ def extraer_ci_medida_acto(texto: str, nombre_cd: str = "") -> str:
         maxsplit=1,
     )[0]
     t = re.sub(r"(?i)\s*medida cautelar innominada\s*$", "", t)
-    return re.sub(r"\s+", " ", t).strip(" \n\t.:;,-")[:500]
+    t = re.split(
+        r"(?i)\s*;\s*advirti[eé]ndole|\s+puede hacer uso de lo dispuesto",
+        t,
+        maxsplit=1,
+    )[0]
+    return recortar_en_limite(t.strip(" \n\t.:;,-"), 700)
 
 
 def extraer_ci_aporta_entidad(texto: str) -> str:
@@ -140,11 +157,29 @@ def extraer_ci_abierto(texto: str, nombre_cd: str) -> str:
             re.I,
         )
         if bien:
-            return re.sub(r"\s+", " ", bien.group(0)).strip(" .")[:300]
+            return recortar_en_limite(bien.group(0).strip(" ."), 500)
     plano = _plano(t)
     if "so pena" in _plano(nombre_cd) or "desistimiento" in _plano(nombre_cd):
-        if re.search(r"notif", plano):
+        if re.search(r"allegue|copia de la notificacion|no fue aportada", plano):
+            m_carga = re.search(
+                r"(?is)((?:allegue|aportar|aporte).{20,500}?debida forma[^.]*\.?)",
+                t,
+            ) or re.search(
+                r"(?is)((?:allegue|aportar|aporte)[^.]+(?:notificaci[oó]n personal)[^.]*\.?)",
+                t,
+            )
+            if m_carga:
+                return recortar_en_limite(m_carga.group(1), 700)
+        elif re.search(r"notif", plano) and not re.search(r"allegue|copia", plano):
             return "NOTIFICAR A LA PARTE DEMANDADA"
+    if "pago de la obligacion" in _plano(nombre_cd):
+        titulo = re.search(
+            r"(?i)((?:pagar[eé]|factura)\s*(?:n[o°.]+\s*)?[A-Z0-9\-]{2,20}"
+            r"|\$\s*[\d.'’]+)",
+            t,
+        )
+        if titulo:
+            return recortar_en_limite(titulo.group(1), 180)
     mejor_fin = -1
     cd_plano = _plano(nombre_cd or "")
     min_var = 12 if "medida" in cd_plano else 4
@@ -189,7 +224,9 @@ def extraer_ci_abierto(texto: str, nombre_cd: str) -> str:
         maxsplit=1,
     )[0]
     t = re.sub(r"\s+", " ", t).strip(" \n\t.:;,-")
-    return t[:500]
+    if t and t[0].islower() and " " in t and len(t.split()[0]) <= 2:
+        t = t.split(" ", 1)[1]
+    return recortar_en_limite(t, 700)
 
 
 def extraer_ci_respuesta_entidad(texto: str) -> str:
@@ -369,7 +406,7 @@ def _motivo_rechazo(texto: str) -> str:
         if m:
             frase = re.sub(r"\s+", " ", m.group(1)).strip(" ,.;")
             if len(frase) > 25:
-                return frase[:400]
+                return recortar_en_limite(frase, 700)
         return "CARECE DE COMPETENCIA"
     return ""
 
@@ -396,7 +433,7 @@ def extraer_motivos_enumerados(texto: str, verbo: str = "", cd: str = "") -> str
         if compacto:
             frases.append(compacto)
     if 1 < len(frases) <= 15:
-        return " ".join(f"{i}. {f}" for i, f in enumerate(frases, start=1))[:900]
+        return recortar_en_limite(" ".join(f"{i}. {f}" for i, f in enumerate(frases, start=1)), 900)
     if len(frases) == 1:
         return frases[0]
     return _frase_motivo(motiva, verbo, cd)
@@ -482,7 +519,7 @@ def _frase_motivo(texto: str, verbo: str = "", cd: str = "") -> str:
             t = re.sub(re.escape(trozo), " ", t, flags=re.I)
             t = re.sub(r"\s+", " ", t).strip(" \n\t.;,")
     m = re.search(
-        r"(?is)\b(ante|por cuanto|toda vez que|en tanto que|debido a)\s+(.{20,280})",
+        r"(?is)\b(ante|por cuanto|toda vez que|en tanto que|debido a)\s+(.{20,700})",
         t,
     )
     if m:
@@ -491,11 +528,8 @@ def _frase_motivo(texto: str, verbo: str = "", cd: str = "") -> str:
     t = re.sub(r"\s+", " ", t).strip(" \n\t.;,")
     if len(t) < 20:
         return ""
-    if len(t) > 220:
-        corte = t[:220]
-        if " " in corte:
-            corte = corte.rsplit(" ", 1)[0]
-        t = corte
+    if len(t) > 700:
+        t = recortar_en_limite(t, 700)
     return t.upper()
 
 
@@ -1786,7 +1820,10 @@ def identificar_complemento_indirecto(
                 "intereses",
                 "plazo",
             }:
-                texto_ci = resto[:500]
+                texto_ci = recortar_en_limite(resto, 700)
+                factura = re.search(r"(?i)factura(?:\s+electr[oó]nica(?:\s+de\s+venta)?)?\s*(?:n[o°.]+\s*)?(FE[-\s]?\d+)", texto or "")
+                if factura and factura.group(1).upper().replace(" ", "") not in texto_ci.upper().replace(" ", ""):
+                    texto_ci = recortar_en_limite(f"{texto_ci} {factura.group(1).upper()}", 700)
                 fuente = FUENTE_ABIERTO
             else:
                 texto_ci = ""
