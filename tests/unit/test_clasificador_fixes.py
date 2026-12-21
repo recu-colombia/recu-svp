@@ -22,7 +22,7 @@ from app.clasificador.identificar_verbos import (
     identificar_verbos,
 )
 from app.clasificador.pipeline_frases import _bloque_medidas_cautelares
-from app.clasificador.revision_frases import _aplicar_revision
+from app.clasificador.revision_frases import _aplicar_revision, revisar_actuaciones_con_ia
 from app.interfaces.http.v2.schemas import ActuacionGeneradaDTO
 
 
@@ -263,8 +263,8 @@ def test_motivo_niega_no_corta_existencia():
     assert not out.upper().endswith("EXISTENCIA DE E")
 
 
-def test_revision_ia_solo_completa_texto_abierto():
-    act = ActuacionGeneradaDTO(
+def _actuacion_revision(**kwargs) -> ActuacionGeneradaDTO:
+    base = dict(
         actuacion_fuente_id=0,
         id_sujeto=1,
         id_tipo_documento=1,
@@ -272,34 +272,181 @@ def test_revision_ia_solo_completa_texto_abierto():
         id_complemento_directo=10,
         id_regla=1,
         antecedente_id=None,
-        complemento_indirecto_text="LA EXISTENCIA DE E",
-        texto_final="JUEZ MEDIANTE AUTO NIEGA PRETENSIÓN PORQUE LA EXISTENCIA DE E",
+        complemento_indirecto_text="",
+        texto_final="",
         estado="clasificada_con_regla",
         confianza_ia=0.7,
-        id_conector=12,
+        id_conector=None,
         id_local=1,
+        trace={},
+    )
+    base.update(kwargs)
+    return ActuacionGeneradaDTO(**base)
+
+
+def test_revision_ia_reescribe_frase_y_conserva_ids():
+    act = _actuacion_revision(
+        complemento_indirecto_text="LA EXISTENCIA DE E",
+        texto_final="JUEZ MEDIANTE AUTO NIEGA PRETENSIÓN PORQUE LA EXISTENCIA DE E",
+        id_conector=12,
         trace={
             "verbo": "NIEGA",
             "tipo_documento": "AUTO",
             "cd": "PRETENSIÓN",
+            "conector": "PORQUE",
             "documento": "auto.pdf",
         },
     )
     documento = "porque no se probó la existencia de este título valor."
     ok = _aplicar_revision(
         act,
-        {"id_local": 1, "cd_abierto": "OTRO CD", "ci": "LA EXISTENCIA DE ESTE TÍTULO VALOR"},
+        {
+            "id_local": 1,
+            "complemento_directo": "OTRO CD",
+            "complemento_indirecto": "la existencia de este título valor",
+        },
         documento,
     )
     assert ok is not None
-    assert ok.texto_final.startswith("JUEZ MEDIANTE AUTO NIEGA")
-    assert "PRETENSIÓN" in ok.texto_final
-    assert "ESTE TÍTULO VALOR" in ok.texto_final
+    assert ok.texto_final == (
+        "JUEZ MEDIANTE AUTO NIEGA PRETENSIÓN PORQUE la existencia de este título valor"
+    )
     assert ok.id_complemento_directo == 10
     assert ok.id_conector == 12
     rechazada = _aplicar_revision(
         act,
-        {"id_local": 1, "ci": "texto inventado que no está en el auto"},
+        {"id_local": 1, "complemento_indirecto": "texto inventado que no está en el auto"},
         documento,
     )
     assert rechazada is None
+
+
+def test_revision_ia_pretension_queda_en_objeto():
+    act = _actuacion_revision(
+        id_complemento_directo=None,
+        id_verbo=24,
+        texto_final=(
+            "INTERVINIENTE MEDIANTE DEMANDA PRETENDE El valor de la obligación "
+            "contenida en el pagaré No. 128364 por $489.693"
+        ),
+        trace={
+            "verbo": "PRETENDE",
+            "tipo_documento": "DEMANDA",
+            "cd": "El valor de la obligación contenida en el pagaré No. 128364 por $489.693",
+            "documento": "demanda.pdf",
+        },
+    )
+    documento = (
+        "El valor de la obligación contenida en el pagaré No. 128364, "
+        "por valor de $489.693. Librar mandamiento de pago."
+    )
+    ok = _aplicar_revision(
+        act,
+        {"id_local": 1, "complemento_directo": "el pago del pagaré No. 128364 por $489.693"},
+        documento,
+    )
+    assert ok is not None
+    assert ok.texto_final == (
+        "INTERVINIENTE MEDIANTE DEMANDA PRETENDE el pago del pagaré No. 128364 por $489.693"
+    )
+    assert ok.id_complemento_directo is None
+
+
+def test_revision_ia_personeria_no_repite_el_infinitivo():
+    act = _actuacion_revision(
+        id_verbo=46,
+        id_complemento_directo=8,
+        complemento_indirecto_text="a para actuar al Dr. JAVIER ANTONIO SILVA MONROY",
+        texto_final=(
+            "JUEZ MEDIANTE AUTO RECONOCE RECONOZCA PERSONERÍA "
+            "a para actuar al Dr. JAVIER ANTONIO SILVA MONROY"
+        ),
+        trace={
+            "verbo": "RECONOCE",
+            "tipo_documento": "AUTO",
+            "cd": "RECONOZCA PERSONERÍA",
+            "conector": "A",
+            "documento": "auto.pdf",
+        },
+    )
+    documento = (
+        "Reconózcase personería para actuar al Dr. JAVIER ANTONIO SILVA MONROY "
+        "portador de la T.P. No. 233.686."
+    )
+    ok = _aplicar_revision(
+        act,
+        {
+            "id_local": 1,
+            "complemento_directo": "personería",
+            "complemento_indirecto": "al Dr. JAVIER ANTONIO SILVA MONROY, T.P. 233.686",
+        },
+        documento,
+    )
+    assert ok is not None
+    assert ok.texto_final == (
+        "JUEZ MEDIANTE AUTO RECONOCE personería al Dr. JAVIER ANTONIO SILVA MONROY, T.P. 233.686"
+    )
+    assert ok.id_complemento_directo == 8
+
+
+def test_revision_ia_una_sola_consulta(monkeypatch):
+    llamadas: list[str] = []
+
+    def _fake(system, prompt, **_kwargs):
+        llamadas.append(prompt)
+        assert "demanda.pdf" in prompt
+        assert "memorial.pdf" in prompt
+        assert "id_local" in prompt
+        assert "complemento_directo" in prompt
+        assert "complemento_indirecto" in prompt
+        return {
+            "actuaciones": [
+                {
+                    "id_local": 1,
+                    "complemento_directo": "el pago del pagaré No. 128364",
+                    "complemento_indirecto": "",
+                },
+                {
+                    "id_local": 2,
+                    "complemento_directo": "PAGO DE LA OBLIGACIÓN",
+                    "complemento_indirecto": "",
+                },
+            ]
+        }
+
+    monkeypatch.setattr("app.clasificador.revision_frases.completar_json", _fake)
+    demanda = _actuacion_revision(
+        id_local=1,
+        id_complemento_directo=None,
+        texto_final="INTERVINIENTE MEDIANTE DEMANDA PRETENDE El valor del pagaré No. 128364",
+        trace={
+            "verbo": "PRETENDE",
+            "tipo_documento": "DEMANDA",
+            "cd": "El valor del pagaré No. 128364",
+            "documento": "demanda.pdf",
+        },
+    )
+    memorial = _actuacion_revision(
+        id_local=2,
+        id_complemento_directo=42,
+        complemento_indirecto_text="PAGO DE LA OBLIGACIÓN",
+        texto_final="INTERVINIENTE MEDIANTE MEMORIAL SOLICITA PAGO DE LA OBLIGACIÓN PAGO DE LA OBLIGACIÓN",
+        trace={
+            "verbo": "SOLICITA",
+            "tipo_documento": "MEMORIAL",
+            "cd": "PAGO DE LA OBLIGACIÓN",
+            "documento": "memorial.pdf",
+        },
+    )
+    out = revisar_actuaciones_con_ia(
+        [demanda, memorial],
+        {
+            "demanda.pdf": "pagaré No. 128364. Librar mandamiento de pago.",
+            "memorial.pdf": "Solicito el pago de la obligación.",
+        },
+    )
+    assert len(llamadas) == 1
+    assert out[0].texto_final == "INTERVINIENTE MEDIANTE DEMANDA PRETENDE el pago del pagaré No. 128364"
+    assert out[1].texto_final == "INTERVINIENTE MEDIANTE MEMORIAL SOLICITA PAGO DE LA OBLIGACIÓN"
+    assert out[1].complemento_indirecto_text == ""
+    assert out[1].id_complemento_directo == 42

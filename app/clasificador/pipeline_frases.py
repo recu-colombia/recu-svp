@@ -595,6 +595,7 @@ def generar_frases_documentos(
                                 "verbo_fuente": getattr(verbo, "fuente", None)
                                 or getattr(verbo, "metodo", None),
                                 "cd": cd.complemento,
+                                "conector": ci.conector or "",
                                 "cd_fuente": cd.fuente,
                                 "ci_fuente": ci.fuente,
                                 "id_local": id_local,

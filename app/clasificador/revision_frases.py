@@ -1,7 +1,8 @@
-"""Revisión final de texto abierto: la IA no toca sujeto, verbo, CD de catálogo ni conectores."""
+"""Revisión final: una sola consulta IA con todas las actuaciones del proceso."""
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from typing import Any
@@ -13,20 +14,48 @@ from app.interfaces.http.v2.schemas import ActuacionGeneradaDTO
 logger = logging.getLogger(__name__)
 
 _SYSTEM = (
-    "Eres un revisor de frases judiciales SVP. "
-    "Solo puedes corregir texto abierto cortado, duplicado o agramatical. "
-    "Prohibido cambiar sujeto, tipo de documento, verbo, complemento directo de catálogo, "
-    "conector, regla o antecedente. Responde solo JSON."
+    "Eres el revisor final de frases judiciales obtenidas de los documentos del procesos judiciales colombianos. "
+    "Recibes los documentos del proceso y todas las actuaciones ya clasificadas. "
+    "Respondes una sola vez, solo con JSON."
 )
 
+_INSTRUCCIONES = """
+Qué recibes:
+1. Documentos del proceso: el texto de cada archivo, identificado por el nombre del archivo.
+2. Actuaciones: la lista de frases ya armadas. Cada actuación trae:
+   - id_local: número de esa frase en este análisis. No es el id de la base de datos. Sirve para devolver la corrección a la misma frase.
+   - documento: nombre del archivo del que salió la frase. Usa ese texto para completar o corregir.
+   - frase_actual: la frase completa, con la forma SUJETO MEDIANTE TIPO_DOCUMENTO VERBO COMPLEMENTO_DIRECTO CONECTOR COMPLEMENTO_INDIRECTO.
+   - tipo_documento y verbo: no los cambies.
+   - complemento_directo: lo que la frase dice justo después del verbo. Es el objeto del acto.
+   - complemento_directo_de_catalogo: si es true, ese complemento salió del catálogo SVP. Puedes redactarlo para que la frase sea gramatical, sin cambiar el acto.
+   - conector: palabra de enlace, por ejemplo POR CONCEPTO DE, PORQUE o A. Puede venir vacío. No lo incluyas dentro de los complementos.
+   - complemento_indirecto: el texto que completa la frase después del complemento directo o del conector. Puede venir vacío.
 
-def _catalogo_fijo(texto_final: str, verbo: str, tipo: str) -> str:
-    cabeza = f"MEDIANTE {tipo} {verbo}".upper()
-    up = (texto_final or "").upper()
-    i = up.find(cabeza)
-    if i == -1:
-        return ""
-    return (texto_final or "")[: i + len(cabeza)].strip()
+Qué debes devolver:
+Un solo JSON con esta forma:
+{"actuaciones":[{"id_local":1,"complemento_directo":"texto","complemento_indirecto":"texto"}]}
+
+Reglas de la respuesta:
+- Incluye todas las actuaciones recibidas, cada una con el mismo id_local.
+- complemento_directo y complemento_indirecto son el texto que debe quedar en la frase.
+- Si un complemento ya está bien, devuélvelo igual.
+- Si el complemento indirecto sobra o repite el complemento directo, devuelve complemento_indirecto como texto vacío "".
+- No devuelvas la frase completa. El sistema la vuelve a armar con el sujeto, el tipo, el verbo y el conector.
+- No agregues sujeto, verbo, conector, ids, regla ni antecedente.
+
+Cómo corregir:
+- PRETENDE o SOLICITA pide un objeto. «El valor de la obligación contenida en el pagaré No. 128364…» queda «el pago del pagaré No. 128364 por $489.693». «Se condene al pago de costas y agencias en derecho» queda «la condena en costas y agencias en derecho».
+- Si el verbo ya expresa el acto, el complemento no repite el infinitivo. «PRETENDE RECONOZCA PERSONERÍA Me sea reconocido poder…» queda complemento directo «el reconocimiento de personería» y complemento indirecto «para actuar como apoderado judicial de la parte ejecutante». «RECONOCE RECONOZCA PERSONERÍA a para actuar al Dr. NOMBRE…» queda complemento directo «personería» y complemento indirecto «al Dr. NOMBRE, con T.P. …, en los términos conferidos».
+- Si el complemento indirecto repite el directo, por ejemplo «PAGO DE LA OBLIGACIÓN» dos veces, devuelve complemento_indirecto "".
+- Completa un texto cortado con lo que sigue en el mismo documento. No dejes la frase en «todos los bienes» si el escrito enumera los bienes, cuentas o entidades.
+- Quita encabezados y muletillas que no son complemento: «medidas cautelares:», «Se decrete», «dispone:», «a para actuar».
+- En DECRETA MEDIDA CAUTELAR, el complemento indirecto es el embargo, secuestro o retención decretados, con personas, cuentas y entidades. «solicitada» no cierra la frase.
+- En NIEGA, el complemento indirecto es el motivo. No repitas el encabezado «MEDIDAS CAUTELARES» ni copies el considerando entero si una causa basta: «resultar desproporcionadas frente al monto de la obligación».
+- En LIBRA MANDAMIENTO DE PAGO POR CONCEPTO DE, el complemento indirecto identifica el título, el concepto y el valor. No lo empieces con «El valor de la obligación contenida».
+- Conserva pagarés, facturas, montos, nombres, cédulas, tarjetas profesionales y entidades que estén en el documento.
+- No inventes datos. No unas dos actuaciones en una. No cambies el sentido del acto.
+""".strip()
 
 
 def revisar_actuaciones_con_ia(
@@ -35,67 +64,76 @@ def revisar_actuaciones_con_ia(
 ) -> list[ActuacionGeneradaDTO]:
     if not actuaciones:
         return actuaciones
-    por_doc: dict[str, list[ActuacionGeneradaDTO]] = {}
-    for act in actuaciones:
-        doc = str((act.trace or {}).get("documento") or "")
-        por_doc.setdefault(doc, []).append(act)
 
-    corregidas: dict[int, ActuacionGeneradaDTO] = {}
-    for doc, filas in por_doc.items():
-        texto_doc = (textos_por_documento.get(doc) or "")[:12000]
-        if not texto_doc:
+    documentos = {
+        nombre: (texto or "")[:12000]
+        for nombre, texto in textos_por_documento.items()
+        if (texto or "").strip()
+    }
+    if not documentos:
+        return actuaciones
+
+    payload = []
+    for act in actuaciones:
+        if act.id_local is None:
             continue
-        payload = []
-        for act in filas:
-            trace = act.trace or {}
-            payload.append(
-                {
-                    "id_local": act.id_local,
-                    "texto_final": act.texto_final,
-                    "verbo": trace.get("verbo"),
-                    "tipo_documento": trace.get("tipo_documento"),
-                    "cd": trace.get("cd"),
-                    "cd_catalogo": act.id_complemento_directo is not None,
-                    "ci": act.complemento_indirecto_text or "",
-                }
-            )
-        prompt = (
-            "Documento completo:\n"
-            f"{texto_doc}\n\n"
-            "Actuaciones:\n"
-            f"{payload}\n\n"
-            "Devuelve JSON {\"actuaciones\":[{\"id_local\":1,\"cd_abierto\":null,\"ci\":null}]}.\n"
-            "cd_abierto solo si cd_catalogo es false y el CD abierto está cortado o mal escrito.\n"
-            "ci solo si el complemento indirecto está cortado, duplica el CD o no cierra la frase.\n"
-            "Si la actuación ya está bien, deja cd_abierto y ci en null.\n"
-            "No inventes montos, facturas ni pagarés que no estén en el documento.\n"
-            "No cambies sujeto, verbo, tipo, CD de catálogo ni conector."
+        trace = act.trace or {}
+        payload.append(
+            {
+                "id_local": act.id_local,
+                "documento": trace.get("documento"),
+                "frase_actual": act.texto_final,
+                "verbo": trace.get("verbo"),
+                "tipo_documento": trace.get("tipo_documento"),
+                "complemento_directo": trace.get("cd"),
+                "complemento_directo_de_catalogo": act.id_complemento_directo is not None,
+                "conector": trace.get("conector") or "",
+                "complemento_indirecto": act.complemento_indirecto_text or "",
+            }
         )
+    if not payload:
+        return actuaciones
+
+    prompt = (
+        "Documentos del proceso:\n"
+        f"{json.dumps(documentos, ensure_ascii=False)}\n\n"
+        "Actuaciones:\n"
+        f"{json.dumps(payload, ensure_ascii=False)}\n\n"
+        f"{_INSTRUCCIONES}"
+    )
+    try:
+        data = completar_json(_SYSTEM, prompt)
+    except Exception:
+        logger.exception("Revisión IA de frases falló actuaciones=%s", len(payload))
+        return actuaciones
+
+    items = data.get("actuaciones") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        logger.warning("Revisión IA sin lista de actuaciones")
+        return actuaciones
+
+    fuente = "\n".join(documentos.values())
+    por_id = {int(a.id_local): a for a in actuaciones if a.id_local is not None}
+    corregidas: dict[int, ActuacionGeneradaDTO] = {}
+    for item in items:
+        if not isinstance(item, dict) or item.get("id_local") is None:
+            continue
         try:
-            data = completar_json(_SYSTEM, prompt)
-        except Exception:
-            logger.exception("Revisión IA de frases falló documento=%s", doc)
+            lid = int(item["id_local"])
+        except (TypeError, ValueError):
             continue
-        items = data.get("actuaciones") if isinstance(data, dict) else None
-        if not isinstance(items, list):
+        act = por_id.get(lid)
+        if act is None:
             continue
-        por_id = {int(a.id_local): a for a in filas if a.id_local is not None}
-        for item in items:
-            if not isinstance(item, dict) or item.get("id_local") is None:
-                continue
-            try:
-                lid = int(item["id_local"])
-            except (TypeError, ValueError):
-                continue
-            act = por_id.get(lid)
-            if act is None:
-                continue
-            nueva = _aplicar_revision(act, item, texto_doc)
-            if nueva is not None:
-                corregidas[lid] = nueva
+        doc = str((act.trace or {}).get("documento") or "")
+        texto_doc = documentos.get(doc) or fuente
+        nueva = _aplicar_revision(act, item, texto_doc)
+        if nueva is not None:
+            corregidas[lid] = nueva
 
     if not corregidas:
         return actuaciones
+    logger.info("Revisión IA corrigió %s de %s actuaciones", len(corregidas), len(payload))
     return [corregidas.get(int(a.id_local), a) if a.id_local is not None else a for a in actuaciones]
 
 
@@ -113,37 +151,37 @@ def _aplicar_revision(
 
     cd = str(trace.get("cd") or "")
     ci = act.complemento_indirecto_text or ""
-    cd_nuevo = item.get("cd_abierto")
-    ci_nuevo = item.get("ci")
+    fuente = " ".join(x for x in (texto_doc, cd, ci, act.texto_final or "") if x)
+    cd_nuevo = item.get("complemento_directo")
+    ci_nuevo = item.get("complemento_indirecto")
     cambio = False
 
-    if act.id_complemento_directo is None and isinstance(cd_nuevo, str) and cd_nuevo.strip():
+    if isinstance(cd_nuevo, str) and cd_nuevo.strip():
         candidato = recortar_en_limite(cd_nuevo, 700)
-        if candidato and candidato != cd and _correccion_abierta(candidato, cd or act.texto_final or "", texto_doc):
+        if candidato and candidato != cd and _correccion_fundada(candidato, fuente):
             cd = candidato
             cambio = True
     if isinstance(ci_nuevo, str):
         candidato_ci = recortar_en_limite(ci_nuevo, 700)
-        if candidato_ci != ci and (
-            not candidato_ci
-            or _correccion_abierta(candidato_ci, ci or act.texto_final or "", texto_doc)
-        ):
+        if candidato_ci != ci and (not candidato_ci or _correccion_fundada(candidato_ci, fuente)):
             ci = candidato_ci
             cambio = True
     if not cambio:
         return None
 
-    conector = ""
-    m_con = re.search(
-        r"\s(POR CONCEPTO DE|PORQUE|Con|De|A|CON)\s",
-        act.texto_final or "",
-        re.I,
-    )
-    if ci and m_con:
-        conector = m_con.group(1)
+    conector = str(trace.get("conector") or "").strip()
+    if not conector:
+        m_con = re.search(
+            r"\s(POR CONCEPTO DE|PORQUE|Con|De|A|CON)\s",
+            act.texto_final or "",
+            re.I,
+        )
+        if ci and m_con:
+            conector = m_con.group(1)
+    if not ci:
+        conector = ""
     sujeto = (act.texto_final or "").split(" MEDIANTE ", 1)[0].strip()
     frase = construir_frase_completa(sujeto, tipo, verbo, cd, conector, ci)
-    # La revisión no puede alterar el encabezado gramatical.
     if not frase.upper().startswith(prefijo.upper()):
         return None
     act.complemento_indirecto_text = ci
@@ -154,24 +192,27 @@ def _aplicar_revision(
     return act
 
 
-def _continua_texto(candidato: str, previo: str) -> bool:
-    """Acepta la corrección si conserva el arranque del texto abierto original."""
+def _catalogo_fijo(texto_final: str, verbo: str, tipo: str) -> str:
+    cabeza = f"MEDIANTE {tipo} {verbo}".upper()
+    up = (texto_final or "").upper()
+    i = up.find(cabeza)
+    if i == -1:
+        return ""
+    return (texto_final or "")[: i + len(cabeza)].strip()
+
+
+def _correccion_fundada(candidato: str, fuente: str) -> bool:
+    """Acepta la reescritura si los datos del candidato están en el documento o en la frase."""
     cand = re.sub(r"\W+", " ", (candidato or "").lower()).strip()
-    prev = re.sub(r"\W+", " ", (previo or "").lower()).strip()
-    if not cand or not prev:
+    base = re.sub(r"\W+", " ", (fuente or "").lower())
+    if not cand or not base:
         return False
-    cabeza = prev[:36].strip()
-    return bool(cabeza) and (cabeza in cand or cand[:36] in prev)
-
-
-def _correccion_abierta(candidato: str, previo: str, texto_doc: str) -> bool:
-    """La IA puede completar un corte o reemplazar un CI que solo repetía el CD."""
-    if _continua_texto(candidato, previo):
-        return True
-    cand = re.sub(r"\W+", " ", (candidato or "").lower()).split()
-    doc = re.sub(r"\W+", " ", (texto_doc or "").lower())
-    utiles = [w for w in cand if len(w) > 3]
-    if len(utiles) < 2 or not doc:
-        return False
-    hits = sum(1 for w in utiles if w in doc)
-    return hits >= max(2, int(len(utiles) * 0.7))
+    for numero in re.findall(r"\d+", cand):
+        if numero not in base:
+            return False
+    utiles = [w for w in cand.split() if len(w) > 3]
+    if not utiles:
+        return cand in base
+    raices = {w[:5] if len(w) >= 5 else w for w in base.split()}
+    hits = sum(1 for w in utiles if (w[:5] if len(w) >= 5 else w) in raices or w in base)
+    return hits >= max(1, int(len(utiles) * 0.6))
