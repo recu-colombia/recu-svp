@@ -399,6 +399,9 @@ def test_revision_ia_una_sola_consulta(monkeypatch):
         assert "id_local" in prompt
         assert "complemento_directo" in prompt
         assert "complemento_indirecto" in prompt
+        assert "fragmento" in prompt
+        assert "inciso" in prompt
+        assert "contexto" in prompt
         return {
             "actuaciones": [
                 {
@@ -450,3 +453,78 @@ def test_revision_ia_una_sola_consulta(monkeypatch):
     assert out[1].texto_final == "INTERVINIENTE MEDIANTE MEMORIAL SOLICITA PAGO DE LA OBLIGACIÓN"
     assert out[1].complemento_indirecto_text == ""
     assert out[1].id_complemento_directo == 42
+
+
+def test_revision_ia_recibe_fragmento_completo_y_guarda_complemento(monkeypatch):
+    visto: dict[str, str] = {}
+
+    def _fake(system, prompt, **_kwargs):
+        visto["prompt"] = prompt
+        return {
+            "actuaciones": [
+                {
+                    "id_local": 1,
+                    "complemento_directo": (
+                        "el embargo y retención de todos los bienes, dineros y cuentas "
+                        "de la parte demandada"
+                    ),
+                    "complemento_indirecto": "",
+                },
+                {
+                    "id_local": 2,
+                    "complemento_directo": "MEDIDA CAUTELAR",
+                    "complemento_indirecto": "solicitada",
+                },
+            ]
+        }
+
+    monkeypatch.setattr("app.clasificador.revision_frases.completar_json", _fake)
+    medidas = _actuacion_revision(
+        id_local=1,
+        id_complemento_directo=None,
+        texto_final=(
+            "INTERVINIENTE MEDIANTE MEMORIAL SOLICITA "
+            "medidas cautelares: Se decrete el embargo y retención de tod"
+        ),
+        trace={
+            "verbo": "SOLICITA",
+            "tipo_documento": "MEMORIAL",
+            "cd": "medidas cautelares: Se decrete el embargo y retención de tod",
+            "documento": "demanda.pdf",
+            "inciso": "1",
+            "fragmento": "medidas cautelares: Se decrete el embargo y retención de tod",
+        },
+    )
+    decreto = _actuacion_revision(
+        id_local=2,
+        id_verbo=20,
+        id_complemento_directo=15,
+        complemento_indirecto_text="medida cautelar solicitada",
+        texto_final="JUEZ MEDIANTE AUTO DECRETA MEDIDA CAUTELAR medida cautelar solicitada",
+        trace={
+            "verbo": "DECRETA",
+            "tipo_documento": "AUTO",
+            "cd": "MEDIDA CAUTELAR",
+            "documento": "auto.pdf",
+            "inciso": "SEGUNDO",
+            "fragmento": "SEGUNDO: Decretar la medida cautelar solicitada.",
+        },
+    )
+    out = revisar_actuaciones_con_ia(
+        [medidas, decreto],
+        {
+            "demanda.pdf": (
+                "MEDIDAS CAUTELARES. medidas cautelares: Se decrete el embargo y retención "
+                "de todos los bienes, dineros y cuentas de la parte demandada."
+            ),
+            "auto.pdf": "SEGUNDO: Decretar la medida cautelar solicitada.",
+        },
+    )
+    assert "de todos los bienes, dineros y cuentas" in visto["prompt"]
+    assert out[0].texto_final.endswith(
+        "el embargo y retención de todos los bienes, dineros y cuentas de la parte demandada"
+    )
+    assert out[0].trace["cd"].startswith("el embargo y retención")
+    assert out[1].texto_final == "JUEZ MEDIANTE AUTO DECRETA MEDIDA CAUTELAR solicitada"
+    assert out[1].complemento_indirecto_text == "solicitada"
+    assert out[1].id_complemento_directo == 15
