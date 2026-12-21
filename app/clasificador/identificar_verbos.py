@@ -1648,6 +1648,19 @@ _FORMAS_TERMINACION: tuple[tuple[str, str], ...] = (
 )
 
 
+def _oracion_desde(texto: str, patron: str, *, max_chars: int = 900) -> str:
+    """Toma la oración desde el pedido, aunque el PDF la parta en varias líneas."""
+    plano = re.sub(r"\s+", " ", texto or "").strip()
+    m = re.search(patron, plano, re.I)
+    if not m:
+        return ""
+    tramo = plano[m.start() :]
+    cierre = re.search(r"[.;](?:\s|$)", tramo)
+    if cierre:
+        tramo = tramo[: cierre.start() + 1]
+    return recortar_en_limite(tramo.strip(), max_chars)
+
+
 def _forma_terminacion(texto: str) -> str:
     """Modo en que se acaban las pretensiones. El archivo no es uno de ellos."""
     p = _plano(texto or "")
@@ -1942,15 +1955,13 @@ def identificar_verbos(
         pedidos: list[IdentificacionVerbo] = []
         if _es_solicitud_terminacion(nombre_pdf, texto):
             forma = _forma_terminacion(texto or "")
-            m = re.search(
+            cuerpo = _oracion_desde(
+                texto or "",
                 r"(?:finalizaci[oó]n|terminaci[oó]n|pago de la obligaci[oó]n|"
                 r"retiro de la demanda|desistimiento de las pretensiones|"
-                r"desistir de las pretensiones).{0,220}",
-                texto or "",
-                re.I,
-            )
-            cuerpo = re.sub(r"\s+", " ", m.group(0)).strip()[:400] if m else forma or "TERMINACIÓN"
-            if forma and forma.lower() not in cuerpo.lower():
+                r"desistir de las pretensiones)",
+            ) or forma or "TERMINACIÓN"
+            if forma and _plano(forma) not in _plano(cuerpo):
                 cuerpo = f"{forma}. {cuerpo}"
             pedidos.append(
                 IdentificacionVerbo(
@@ -1963,17 +1974,16 @@ def identificar_verbos(
                 )
             )
         if _es_solicitud_levantamiento(nombre_pdf, texto):
-            m = re.search(
-                r"(?:solicitud de levantamiento|levantamiento de las medidas).{0,180}",
+            cuerpo_lev = _oracion_desde(
                 texto or "",
-                re.I,
-            )
+                r"(?:solicitud de levantamiento|levantamiento de las medidas)",
+            ) or "LEVANTAMIENTO DE MEDIDA"
             pedidos.append(
                 IdentificacionVerbo(
                     v.nombre,
                     v.id,
                     FUENTE_FIJO,
-                    re.sub(r"\s+", " ", m.group(0)).strip()[:400] if m else "LEVANTAMIENTO DE MEDIDA",
+                    cuerpo_lev,
                     numeral="2",
                     metodo=FUENTE_FIJO,
                 )
@@ -2000,17 +2010,16 @@ def identificar_verbos(
     ):
         cat = catalogo_tipo(tipo, engine)
         v = next((x for x in cat if x.nombre == "SOLICITA"), _verbo(39, "SOLICITA"))
-        m = re.search(
-            r"(?:solicitud de nulidad|solicito la nulidad).{0,220}",
+        cuerpo_nul = _oracion_desde(
             texto or "",
-            re.I,
-        )
+            r"(?:solicitud de nulidad|solicito la nulidad)",
+        ) or "NULIDAD"
         return [
             IdentificacionVerbo(
                 v.nombre,
                 v.id,
                 FUENTE_FIJO,
-                re.sub(r"\s+", " ", m.group(0)).strip()[:400] if m else "NULIDAD",
+                cuerpo_nul,
                 metodo=FUENTE_FIJO,
             )
         ]

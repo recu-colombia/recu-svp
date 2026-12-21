@@ -245,6 +245,35 @@ def test_medida_ci_conserva_embargo_y_retencion():
     assert "inciso 4" not in out.lower()
 
 
+def test_memorial_terminacion_no_corta_la_oracion_en_el_salto_de_linea():
+    texto = (
+        "Señor Juez, solicito la terminación del demandado y del título valor "
+        "objeto de recaudo, se trata de un poder de\n"
+        "representación para el cobro del pago de la obligación."
+    )
+    hits = identificar_verbos(
+        MEMORIAL,
+        texto,
+        nombre_pdf="[RECU] 004SubsanaDemanda.pdf",
+        usar_llm=False,
+    )
+    assert hits
+    assert hits[0].verbo == "SOLICITA"
+    assert "poder de representación" in (hits[0].fragmento or "")
+    assert not (hits[0].fragmento or "").rstrip().endswith("poder de")
+
+
+def test_pago_obligacion_ci_quita_el_complemento_con_tilde():
+    texto = (
+        "PAGO DE LA OBLIGACIÓN. terminación del demandado y del título valor "
+        "objeto de recaudo, se trata de un poder de representación."
+    )
+    out = extraer_ci_abierto(texto, "PAGO DE LA OBLIGACIÓN")
+    assert out.lower().startswith("terminación del demandado")
+    assert "poder de representación" in out.lower()
+    assert not out.upper().startswith("PAGO DE LA OBLIGACIÓN")
+
+
 def test_pago_obligacion_ci_trae_titulo_y_no_repite_cd():
     texto = "Solicito el pago de la obligación contenida en el pagaré No. 12345 por $8.500.000."
     out = extraer_ci_abierto(texto, "PAGO DE LA OBLIGACIÓN")

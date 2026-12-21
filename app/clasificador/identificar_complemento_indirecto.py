@@ -141,6 +141,31 @@ def extraer_ci_aporta_entidad(texto: str) -> str:
     return re.sub(r"\s+", " ", t).strip(" \n\t.:;,-")[:400]
 
 
+_TILDES_CD = {
+    "a": "aáàä",
+    "e": "eéè",
+    "i": "iíì",
+    "o": "oóò",
+    "u": "uúùü",
+    "n": "nñ",
+}
+
+
+def _rx_variante_cd(var: str) -> re.Pattern[str]:
+    """La variante del catálogo viene sin tilde; el documento sí puede traerla."""
+    partes = []
+    for palabra in (var or "").split():
+        piezas = []
+        for ch in palabra:
+            opciones = _TILDES_CD.get(ch.lower())
+            if opciones:
+                piezas.append("[" + opciones + opciones.upper() + "]")
+            else:
+                piezas.append(re.escape(ch))
+        partes.append("".join(piezas))
+    return re.compile(r"\b" + r"\s+".join(partes) + r"\b", re.IGNORECASE)
+
+
 def extraer_ci_abierto(texto: str, nombre_cd: str) -> str:
     """Resto del numeral después del CD de catálogo."""
     t = texto or ""
@@ -189,10 +214,13 @@ def extraer_ci_abierto(texto: str, nombre_cd: str) -> str:
         partes = var.split()
         if not partes:
             continue
-        rx = re.compile(
-            r"\b" + r"\s+".join(re.escape(p) for p in partes) + r"\b",
-            re.IGNORECASE,
-        )
+        if var == cd_plano:
+            rx = _rx_variante_cd(var)
+        else:
+            rx = re.compile(
+                r"\b" + r"\s+".join(re.escape(p) for p in partes) + r"\b",
+                re.IGNORECASE,
+            )
         m = rx.search(t)
         if m and m.end() > mejor_fin:
             mejor_fin = m.end()
