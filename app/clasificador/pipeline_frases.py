@@ -334,11 +334,24 @@ def generar_frases_documentos(
     proceso_id: int,
     usar_llm: bool = False,
     authorization: str | None = None,
+    frases_previas: list[dict[str, Any]] | None = None,
+    antecedentes_usados: list[int] | None = None,
 ) -> tuple[list[ActuacionGeneradaDTO], list[dict[str, str | int | float | None]]]:
     _ = rule_resolver  # las reglas las resuelve identificar_complemento_indirecto vía engine
     actuaciones: list[ActuacionGeneradaDTO] = []
     sin_clasificar: list[dict[str, str | int | float | None]] = []
     estado = EstadoFrases()
+    ids_previos: list[int] = []
+    for previa in frases_previas or []:
+        fid = previa.get("id") or previa.get("actuacion_id")
+        if fid is None:
+            continue
+        estado.previas.append(dict(previa))
+        ids_previos.append(int(fid))
+    for usado in antecedentes_usados or []:
+        estado.usados.add(int(usado))
+    if ids_previos:
+        estado.siguiente_id = max(ids_previos) + 1
     textos_por_documento: dict[str, str] = {}
     frases_vistas: set[str] = set()
     libras_vistas: set[str] = set()

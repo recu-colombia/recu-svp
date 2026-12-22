@@ -84,6 +84,8 @@ class AnalyzeProcesoUseCase:
                 proceso_id=request.proceso_id,
                 usar_llm=usar_llm,
                 authorization=authorization,
+                frases_previas=request.frases_previas,
+                antecedentes_usados=request.antecedentes_usados,
             )
         except Exception as exc:
             logger.exception("Fallo clasificación determinista proceso_id=%s", request.proceso_id)
@@ -110,6 +112,7 @@ class AnalyzeProcesoUseCase:
                 "modo": request.modo,
                 "usar_llm": bool(getattr(request, "usar_llm", True)),
                 "partes_proceso_recibidas": bool(request.partes_proceso),
+                "frases_previas": len(request.frases_previas or []),
                 "clasificacion_pendiente": False,
             },
         )

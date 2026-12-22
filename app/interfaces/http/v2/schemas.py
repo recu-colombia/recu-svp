@@ -1,5 +1,5 @@
 from datetime import date
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -49,6 +49,9 @@ class AnalyzeProcesoV2Request(BaseModel):
     markdown: str = Field(..., min_length=1)
     # Acreedor/deudor ya resueltos en judicial (evita callback HTTP a judicial).
     partes_proceso: dict | None = None
+    # Actuaciones de ciclos abiertos ya guardadas. El PDF nuevo las usa como antecedente.
+    frases_previas: list[dict[str, Any]] | None = None
+    antecedentes_usados: list[int] | None = None
 
 
 class DocumentoInventarioDTO(BaseModel):
